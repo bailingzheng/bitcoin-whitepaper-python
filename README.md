@@ -5,7 +5,8 @@ A small educational implementation built one section at a time, following
 The goal is to make the protocol's components runnable and understandable.
 
 Section 1 provides the package, command-line entry points, and learning map.
-Section 2 adds signed ownership transfers. Mining and network behavior come later.
+Section 2 adds signed ownership transfers; Section 3 links timestamped batches.
+Mining and network behavior come later.
 
 ## Run
 
@@ -75,6 +76,53 @@ Run the behavioral tests with:
 .venv/bin/python -m unittest discover -s tests -v
 ```
 
+## Section 3: timestamp server
+
+Run the local demonstration:
+
+```sh
+.venv/bin/python -m bitcoin_whitepaper --section 3
+.venv/bin/bitcoin-whitepaper --section 3
+```
+
+It checks ownership signatures separately, creates two timestamp batches with
+fixed example times, retains a published tip hash, and verifies the linked
+batches against that hash. It makes no network requests and performs no mining.
+
+Using `anchor`, `first`, and `second` from the Section 2 example above:
+
+```python
+from bitcoin_whitepaper.timestamps import (
+    create_timestamp_block,
+    verify_timestamp_chain,
+)
+
+batch1 = create_timestamp_block(
+    None, (anchor.record_id, first.record_id), timestamp=1_700_000_000
+)
+batch2 = create_timestamp_block(
+    batch1, (second.record_id,), timestamp=1_700_000_060
+)
+published_tip = batch2.block_hash  # Model publishing and retaining this separately.
+assert verify_timestamp_chain((batch1, batch2), expected_tip=published_tip)
+```
+
+Each immutable header commits to the preceding header, the supplied timestamp,
+and the ordered record IDs in its batch. The first batch uses an all-zero parent
+hash. Empty batches, malformed hashes, mutable containers, and invalid timestamps
+raise `ValueError` at construction. A mismatched content commitment, parent link,
+or expected tip makes chain verification return `False`; an empty chain also
+returns `False`.
+
+The expected tip must come from a separately retained publication or trusted
+source. The verifier requires it explicitly; it cannot establish that a source
+is trustworthy. The example models publication in memory, without a service.
+
+Links establish record order, not clock accuracy. Timestamps are nonnegative
+integer labels supplied by the caller; they are not checked against a real clock
+or required to increase. Including an ID does not validate ownership, and these
+checks do not choose a history for the network or prevent competing spends.
+
 ## Learning order
 
 1. Introduction — project foundation and section map.
@@ -90,7 +138,7 @@ Run the behavioral tests with:
 11. Calculations — excluded; no attack-success calculations or hardness analysis.
 12. Conclusion — an integrated local payment demonstration.
 
-Sections 1 and 2 are implemented. All other included sections are planned.
+Sections 1 through 3 are implemented. All other included sections are planned.
 
 ## Model boundaries
 

@@ -6,7 +6,7 @@ import argparse
 SECTIONS = (
     ("Introduction", "implemented: project foundation and learning map"),
     ("Transactions", "implemented: signed ownership transfers"),
-    ("Timestamp Server", "planned"),
+    ("Timestamp Server", "implemented: linked timestamp batches"),
     ("Proof-of-Work", "planned"),
     ("Network", "planned"),
     ("Incentive", "planned"),
@@ -37,6 +37,37 @@ def demonstrate_transactions() -> None:
     print("Signatures alone cannot prove that no competing spend exists.")
 
 
+def demonstrate_timestamps() -> None:
+    from .crypto import Wallet
+    from .timestamps import create_timestamp_block, verify_timestamp_chain
+    from .transactions import OwnershipAnchor, create_transfer, verify_chain
+
+    alice, bob, carol = Wallet(), Wallet(), Wallet()
+    anchor = OwnershipAnchor("section-3-demo-coin", alice.public_key)
+    first = create_transfer(anchor, bob.public_key, alice)
+    second = create_transfer(first, carol.public_key, bob)
+    batch1 = create_timestamp_block(
+        None, (anchor.record_id, first.record_id), timestamp=1_700_000_000
+    )
+    batch2 = create_timestamp_block(
+        batch1, (second.record_id,), timestamp=1_700_000_060
+    )
+    # Retaining this separately models publication; no publication service is used.
+    published_tip = batch2.block_hash
+
+    print("Section 3: Timestamp Server")
+    print(f"Ownership authorization verified: {verify_chain(anchor, (first, second))}")
+    print(f"Batch 1 at {batch1.header.timestamp}: {batch1.block_hash}")
+    print(f"Batch 2 at {batch2.header.timestamp}: {batch2.block_hash}")
+    print(f"Batch 2 parent: {batch2.header.previous_hash}")
+    print(f"Published tip (retained separately): {published_tip}")
+    print(
+        "Timestamp chain verified: "
+        f"{verify_timestamp_chain((batch1, batch2), expected_tip=published_tip)}"
+    )
+    print("Publication is modeled locally; clock accuracy and peer agreement are unverified.")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(
         description=(
@@ -46,15 +77,18 @@ def main() -> None:
         )
     )
     parser.add_argument(
-        "--section", type=int, choices=(2,), help="run the Section 2 transaction demo"
+        "--section", type=int, choices=(2, 3), help="run an implemented section demo"
     )
     arguments = parser.parse_args()
     if arguments.section == 2:
         demonstrate_transactions()
         return
+    if arguments.section == 3:
+        demonstrate_timestamps()
+        return
     print("Bitcoin whitepaper in Python")
     print("Learn how signatures, shared history, and independent validation fit together.")
-    print("Sections 1 and 2 provide the foundation and signed ownership transfers.")
+    print("Explore signed ownership transfers and linked timestamp batches.")
     print()
     for number, (title, status) in enumerate(SECTIONS, start=1):
         print(f"{number:2}. {title} [{status}]")
