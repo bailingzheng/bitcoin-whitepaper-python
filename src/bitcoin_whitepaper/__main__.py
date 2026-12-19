@@ -1,11 +1,11 @@
-"""Display the learning map for the section-by-section implementation."""
+"""Display the learning map or run an implemented section."""
 
 import argparse
 
 
 SECTIONS = (
     ("Introduction", "implemented: project foundation and learning map"),
-    ("Transactions", "planned"),
+    ("Transactions", "implemented: signed ownership transfers"),
     ("Timestamp Server", "planned"),
     ("Proof-of-Work", "planned"),
     ("Network", "planned"),
@@ -19,6 +19,24 @@ SECTIONS = (
 )
 
 
+def demonstrate_transactions() -> None:
+    from .crypto import Wallet
+    from .transactions import OwnershipAnchor, create_transfer, verify_chain
+
+    alice, bob, carol = Wallet(), Wallet(), Wallet()
+    anchor = OwnershipAnchor("section-2-demo-coin", alice.public_key)
+    first = create_transfer(anchor, bob.public_key, alice)
+    second = create_transfer(first, carol.public_key, bob)
+
+    print("Section 2: Transactions")
+    print("Initial ownership is an external demo fixture, not validated issuance.")
+    print(f"Anchor: {anchor.record_id}")
+    print(f"Alice -> Bob: {first.record_id}")
+    print(f"Bob -> Carol: {second.record_id}")
+    print(f"Chain authorization verified: {verify_chain(anchor, (first, second))}")
+    print("Signatures alone cannot prove that no competing spend exists.")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(
         description=(
@@ -27,10 +45,16 @@ def main() -> None:
             "Bitcoin-compatible node. Run without arguments to see the section map."
         )
     )
-    parser.parse_args()
+    parser.add_argument(
+        "--section", type=int, choices=(2,), help="run the Section 2 transaction demo"
+    )
+    arguments = parser.parse_args()
+    if arguments.section == 2:
+        demonstrate_transactions()
+        return
     print("Bitcoin whitepaper in Python")
     print("Learn how signatures, shared history, and independent validation fit together.")
-    print("Section 1 provides the foundation; protocol behavior comes in later sections.")
+    print("Sections 1 and 2 provide the foundation and signed ownership transfers.")
     print()
     for number, (title, status) in enumerate(SECTIONS, start=1):
         print(f"{number:2}. {title} [{status}]")

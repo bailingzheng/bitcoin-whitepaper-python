@@ -8,6 +8,7 @@ version = "0.1.0"
 description = "An executable, section-by-section educational Bitcoin model"
 readme = "README.md"
 requires-python = ">=3.11"
+dependencies = ["cryptography>=43"]
 
 [project.scripts]
 bitcoin-whitepaper = "bitcoin_whitepaper.__main__:main"

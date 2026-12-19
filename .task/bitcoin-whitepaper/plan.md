@@ -75,3 +75,4 @@ tests that merely repeat declarations or implementation details.
 | Session plan | Scope |
 | --- | --- |
 | [.task/bitcoin-whitepaper/plans/2026-12-19-001.md](plans/2026-12-19-001.md) | Section 1: project foundation and executable learning map |
+| [.task/bitcoin-whitepaper/plans/2026-12-19-002.md](plans/2026-12-19-002.md) | Section 2: signed ownership transfers and chain verification |
