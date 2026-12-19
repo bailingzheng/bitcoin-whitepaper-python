@@ -7,7 +7,7 @@ SECTIONS = (
     ("Introduction", "implemented: project foundation and learning map"),
     ("Transactions", "implemented: signed ownership transfers"),
     ("Timestamp Server", "implemented: linked timestamp batches"),
-    ("Proof-of-Work", "planned"),
+    ("Proof-of-Work", "implemented: bounded nonce mining"),
     ("Network", "planned"),
     ("Incentive", "planned"),
     ("Reclaiming Disk Space", "planned: compact proofs only; no full-node pruning"),
@@ -68,6 +68,36 @@ def demonstrate_timestamps() -> None:
     print("Publication is modeled locally; clock accuracy and peer agreement are unverified.")
 
 
+def demonstrate_proof_of_work() -> None:
+    from .crypto import Wallet
+    from .pow import DEMO_TARGET, mine_block, verify_mined_chain, verify_work
+    from .transactions import OwnershipAnchor, create_transfer, verify_chain
+
+    alice, bob, carol = Wallet(), Wallet(), Wallet()
+    anchor = OwnershipAnchor("section-4-demo-coin", alice.public_key)
+    first = create_transfer(anchor, bob.public_key, alice)
+    second = create_transfer(first, carol.public_key, bob)
+    block1 = mine_block(
+        None, (anchor.record_id, first.record_id), timestamp=1_700_000_000
+    )
+    block2 = mine_block(block1, (second.record_id,), timestamp=1_700_000_060)
+    published_tip = block2.block_hash
+
+    print("Section 4: Proof-of-Work")
+    print(f"Ownership authorization verified: {verify_chain(anchor, (first, second))}")
+    print(f"Fixed teaching target: {DEMO_TARGET:064x}")
+    for number, block in enumerate((block1, block2), start=1):
+        print(f"Block {number} nonce: {block.header.nonce}")
+        print(f"Block {number} hash: {block.block_hash}")
+        print(f"Block {number} work verified: {verify_work(block.header)}")
+    print(f"Block 2 parent: {block2.header.timestamp_header.previous_hash}")
+    print(
+        "Mined chain verified: "
+        f"{verify_mined_chain((block1, block2), expected_tip=published_tip)}"
+    )
+    print("Local proof of work does not select a shared network history.")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(
         description=(
@@ -77,7 +107,7 @@ def main() -> None:
         )
     )
     parser.add_argument(
-        "--section", type=int, choices=(2, 3), help="run an implemented section demo"
+        "--section", type=int, choices=(2, 3, 4), help="run an implemented section demo"
     )
     arguments = parser.parse_args()
     if arguments.section == 2:
@@ -86,9 +116,12 @@ def main() -> None:
     if arguments.section == 3:
         demonstrate_timestamps()
         return
+    if arguments.section == 4:
+        demonstrate_proof_of_work()
+        return
     print("Bitcoin whitepaper in Python")
     print("Learn how signatures, shared history, and independent validation fit together.")
-    print("Explore signed ownership transfers and linked timestamp batches.")
+    print("Explore signed transfers, timestamp batches, and local proof of work.")
     print()
     for number, (title, status) in enumerate(SECTIONS, start=1):
         print(f"{number:2}. {title} [{status}]")

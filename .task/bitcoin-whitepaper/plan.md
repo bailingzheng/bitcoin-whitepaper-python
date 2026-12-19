@@ -77,3 +77,4 @@ tests that merely repeat declarations or implementation details.
 | [.task/bitcoin-whitepaper/plans/2026-12-19-001.md](plans/2026-12-19-001.md) | Section 1: project foundation and executable learning map |
 | [.task/bitcoin-whitepaper/plans/2026-12-19-002.md](plans/2026-12-19-002.md) | Section 2: signed ownership transfers and chain verification |
 | [.task/bitcoin-whitepaper/plans/2026-12-19-003.md](plans/2026-12-19-003.md) | Section 3: linked timestamp records and externally anchored history verification |
+| [.task/bitcoin-whitepaper/plans/2026-12-19-004.md](plans/2026-12-19-004.md) | Section 4: bounded nonce mining and fixed-target proof-of-work verification |

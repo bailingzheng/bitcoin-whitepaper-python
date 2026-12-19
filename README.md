@@ -6,7 +6,7 @@ The goal is to make the protocol's components runnable and understandable.
 
 Section 1 provides the package, command-line entry points, and learning map.
 Section 2 adds signed ownership transfers; Section 3 links timestamped batches.
-Mining and network behavior come later.
+Section 4 adds bounded local mining. Network behavior comes later.
 
 ## Run
 
@@ -123,6 +123,55 @@ integer labels supplied by the caller; they are not checked against a real clock
 or required to increase. Including an ID does not validate ownership, and these
 checks do not choose a history for the network or prevent competing spends.
 
+## Section 4: proof of work
+
+Run the local mining demonstration:
+
+```sh
+.venv/bin/python -m bitcoin_whitepaper --section 4
+.venv/bin/bitcoin-whitepaper --section 4
+```
+
+It mines two linked blocks, displays their nonces and hashes, and checks each
+header and the complete chain. Ownership signatures are verified separately.
+The demonstration uses a fixed target of `(1 << 248) - 1`, custom JSON header
+encoding, and SHA-256. It is independent of the live Bitcoin network.
+
+Using the ownership records from the Section 2 example:
+
+```python
+from bitcoin_whitepaper.pow import DEMO_TARGET, mine_block, verify_mined_chain
+
+block1 = mine_block(
+    None, (anchor.record_id, first.record_id), timestamp=1_700_000_000
+)
+block2 = mine_block(block1, (second.record_id,), timestamp=1_700_000_060)
+published_tip = block2.block_hash
+assert verify_mined_chain(
+    (block1, block2), expected_tip=published_tip, expected_target=DEMO_TARGET
+)
+```
+
+Each work header commits to a Section 3 timestamp header, a nonce, and its declared
+target. Parent references use the preceding **mined** hash, including its nonce
+and target commitment. The standalone Section 3 format remains unchanged.
+
+`mine_block` tries nonces from zero through `max_attempts - 1`. The default limit
+is 100,000 attempts. Exhaustion raises `RuntimeError`; mining does not loosen the
+target or retry indefinitely. Invalid parameters raise `ValueError`. Nonces must
+be nonnegative integers; targets must be integers from 1 through `2**256 - 1`.
+Booleans are rejected for nonces, targets, and attempt limits.
+
+`verify_work` requires the header's declared target to equal its
+`expected_target`, then checks that the hash's big-endian integer value is at most
+that target. Its default requirement is `DEMO_TARGET`. `verify_mined_chain` also
+checks content commitments, parent links, and the required external tip hash.
+Invalid verifier targets raise `ValueError`; mismatched work, contents, links,
+or tips return `False`. Empty histories return `False`.
+
+The fixed-target model has no difficulty adjustment, branch selection, or peer
+agreement yet. No attack-success calculations or hardness analysis are included.
+
 ## Learning order
 
 1. Introduction — project foundation and section map.
@@ -138,7 +187,7 @@ checks do not choose a history for the network or prevent competing spends.
 11. Calculations — excluded; no attack-success calculations or hardness analysis.
 12. Conclusion — an integrated local payment demonstration.
 
-Sections 1 through 3 are implemented. All other included sections are planned.
+Sections 1 through 4 are implemented. All other included sections are planned.
 
 ## Model boundaries
 
