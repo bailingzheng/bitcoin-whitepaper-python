@@ -1,0 +1,385 @@
+# Classes and how they interact
+
+This guide covers the nine application classes implemented in Sections 1–5.
+Read the Python examples in order; later examples reuse earlier variables.
+
+The model has three parts: wallets authorize transfers, blocks commit to
+records, and nodes independently validate and select a shared history.
+
+An **ownership record** is an `OwnershipAnchor` or a `Transfer`. It identifies
+who can spend an example coin. A **sender** signs a transfer spending that
+record; a **recipient** receives control when the transfer is accepted in a
+history. A block's **parent** is the block referenced by its parent hash.
+Peers are nodes that exchange messages; their roles are separate from the
+sender and recipient of a payment.
+
+The current records have no amount field. They model ownership of example
+coins, not BTC balances.
+
+## Reading the types
+
+- `bytes` holds public keys, signatures, or encoded messages.
+- `str` holds text or a lowercase SHA-256 hex identifier, depending on the field.
+- `tuple[T, ...]` is an immutable ordered collection of objects of type `T`.
+  Individual classes may require it to be nonempty.
+- `dict[K, V]` maps keys of type `K` to values of type `V`.
+- `A | B` means either type is allowed; `None` means no result or object.
+- A leading underscore marks an internal member by convention.
+
+`record_id` and `block_hash` are computed properties. They are derived from
+record contents rather than stored as independently editable fields.
+
+All records are frozen dataclasses. Their generated constructors take the
+declared fields, and `__post_init__()` performs structural validation. Successful
+construction does not necessarily establish valid signatures, commitments, or
+work; the relevant verification functions and nodes perform those checks.
+`Wallet` and `Node` have explicit constructors and maintain state.
+
+## Wallet: authorize a transfer
+
+`Wallet` holds a signing key and exposes its corresponding public key. If Alice
+owns a record, her wallet can sign a transfer giving the recipient control.
+
+Source: [src/bitcoin_whitepaper/crypto.py](../src/bitcoin_whitepaper/crypto.py).
+
+| Member | Type | Description |
+| --- | --- | --- |
+| `_key` | `ec.EllipticCurvePrivateKey` | Private signing key. |
+| `public_key` | `bytes` | Computed compressed public key. |
+
+- `Wallet()` generates a fresh key in memory.
+- `sign(message: bytes) -> bytes` returns a signature using the library.
+
+```python
+from bitcoin_whitepaper.crypto import Wallet
+
+alice, bob, carol = Wallet(), Wallet(), Wallet()
+```
+
+Public keys identify owners in records. The wallet's private key stays inside
+the wallet. Keys are not saved to disk by this implementation.
+
+## OwnershipAnchor: establish the initial owner
+
+Every transfer references an ownership record being spent. `OwnershipAnchor`
+supplies the starting point: who owns an example coin before its first transfer.
+
+Source:
+[src/bitcoin_whitepaper/transactions.py](../src/bitcoin_whitepaper/transactions.py).
+
+| Member | Type | Description |
+| --- | --- | --- |
+| `coin_reference` | `str` | Label identifying the example coin. |
+| `owner_key` | `bytes` | Initial owner's public key. |
+| `record_id` | `str` | Computed hash identifying this anchor. |
+
+The constructor checks that the coin reference is nonempty and the owner key is
+immutable bytes. Public-key validity is checked when verifying ownership or
+initializing a node.
+
+```python
+from bitcoin_whitepaper.transactions import OwnershipAnchor
+
+anchor = OwnershipAnchor("coin-1", alice.public_key)
+```
+
+```text
+OwnershipAnchor       Transfer          Transfer
+Alice owns coin ----> Alice -> Bob ----> Bob -> Carol
+```
+
+Nodes receive anchors as trusted configuration. An anchor does not prove valid
+coin creation; issuance remains outside the currently implemented sections.
+
+## Transfer: send a coin to a recipient
+
+The **sender** currently controls the coin and signs the transfer. The
+**recipient** receives control of the coin. For Alice sending a coin to Bob,
+Alice is the sender and Bob is the recipient.
+
+`Transfer` identifies the ownership record being spent, names the recipient's
+public key, and carries the sender's signature authorizing the payment.
+
+Source:
+[src/bitcoin_whitepaper/transactions.py](../src/bitcoin_whitepaper/transactions.py).
+
+| Member | Type | Description |
+| --- | --- | --- |
+| `previous_id` | `str` | ID of the ownership record being spent. |
+| `owner_key` | `bytes` | Recipient's public key. |
+| `signature` | `bytes` | Sender's signature authorizing this transfer. |
+| `record_id` | `str` | Computed hash of the complete signed transfer. |
+
+- `_payload() -> dict[str, str]` builds the purpose tag, the ID of the record
+  being spent, and the recipient's key as strings. Dictionary keys are field
+  names.
+- `signing_message() -> bytes` encodes that payload consistently for signing.
+- `record_id` hashes the complete signed record, including the signature.
+
+Use the module-level `create_transfer()` function to construct signed transfers:
+
+```python
+from bitcoin_whitepaper.transactions import create_transfer, verify_chain
+
+first = create_transfer(anchor, bob.public_key, alice)
+second = create_transfer(first, carol.public_key, bob)
+assert verify_chain(anchor, (first, second))
+```
+
+For `first`, Alice is the sender and Bob is the recipient. Its `owner_key` is
+Bob's key, and its signature was created by Alice. For `second`, Bob becomes the
+sender and Carol is the recipient.
+
+There is no separate sender field: the record identified by `previous_id`
+supplies the sender's public key. The field name `owner_key` refers to the
+recipient because that person controls the coin after the transfer.
+
+`verify_transfer()` checks one step, assuming the record being spent is trusted.
+`verify_chain()` checks a supplied sequence from an anchor. Signatures establish
+authorization; a node's unspent-record view determines whether the same
+ownership record has already been spent in a particular history.
+
+## TimestampHeader: commit to order and batch contents
+
+`TimestampHeader` summarizes a batch with a parent hash, a supplied time label,
+and a content hash committing to the ordered record IDs.
+
+Source:
+[src/bitcoin_whitepaper/timestamps.py](../src/bitcoin_whitepaper/timestamps.py).
+
+| Member | Type | Description |
+| --- | --- | --- |
+| `previous_hash` | `str` | Parent hash; `ZERO_HASH` for the first block. |
+| `timestamp` | `int` | Caller-supplied nonnegative time label. |
+| `content_hash` | `str` | Hash committing to the ordered record IDs. |
+| `block_hash` | `str` | Computed hash identifying this timestamp header. |
+
+The constructor validates hash formats and requires a nonnegative integer
+timestamp. It does not check a real clock or require timestamps to increase.
+
+The meaning of the parent hash depends on the block format:
+
+- In Section 3, it identifies the parent `TimestampBlock`.
+- Inside a mined block, it identifies the parent `WorkBlock`.
+
+The first block uses `ZERO_HASH`, a string of 64 zeroes.
+
+## TimestampBlock: retain the header and its record IDs
+
+`TimestampBlock` pairs a timestamp header with the IDs of records in its batch.
+The header commits to those IDs; the block retains them for verification.
+
+Source:
+[src/bitcoin_whitepaper/timestamps.py](../src/bitcoin_whitepaper/timestamps.py).
+
+| Member | Type | Description |
+| --- | --- | --- |
+| `header` | `TimestampHeader` | Parent, timestamp, and content commitment. |
+| `record_ids` | `tuple[str, ...]` | Nonempty ordered batch of record IDs. |
+| `block_hash` | `str` | Computed property returning `header.block_hash`. |
+
+```python
+from bitcoin_whitepaper.timestamps import (
+    create_timestamp_block,
+    verify_timestamp_chain,
+)
+
+batch = create_timestamp_block(
+    None, (first.record_id, second.record_id), timestamp=1_700_000_000
+)
+assert verify_timestamp_chain((batch,), expected_tip=batch.block_hash)
+```
+
+`create_timestamp_block()` constructs a matching header and batch.
+`verify_timestamp_chain()` checks contents, links, and the supplied expected tip.
+In an actual use of this standalone verifier, that tip must come from a
+separately retained publication or trusted source. The example checks local
+consistency only.
+
+This class stores IDs rather than transfer bodies and does not verify ownership.
+
+## WorkHeader: add proof of work to the timestamp header
+
+`WorkHeader` wraps a `TimestampHeader` with a nonce and a declared target. Its
+hash commits to the timestamp header's hash, nonce, and target.
+
+Source: [src/bitcoin_whitepaper/pow.py](../src/bitcoin_whitepaper/pow.py).
+
+| Member | Type | Description |
+| --- | --- | --- |
+| `timestamp_header` | `TimestampHeader` | Parent, time, and batch commitment. |
+| `nonce` | `int` | Nonnegative counter varied during mining. |
+| `target` | `int` | Declared upper bound for the work hash. |
+| `block_hash` | `str` | Computed hash of the complete work header. |
+
+The constructor checks the nested header type, a nonnegative integer nonce,
+and a target between 1 and `2**256 - 1`.
+
+The module-level `verify_work()` function checks that the declared target equals
+the verifier's expected target and that the hash's integer value is at most that
+target. A structurally valid `WorkHeader` can still fail this verification.
+
+## WorkBlock: retain a mined header and its record IDs
+
+`WorkBlock` is the mined counterpart of `TimestampBlock`. Its header carries
+the work fields, while its body retains the ordered record IDs.
+
+Source: [src/bitcoin_whitepaper/pow.py](../src/bitcoin_whitepaper/pow.py).
+
+| Member | Type | Description |
+| --- | --- | --- |
+| `header` | `WorkHeader` | Timestamp header, nonce, and target. |
+| `record_ids` | `tuple[str, ...]` | Nonempty ordered batch of record IDs. |
+| `block_hash` | `str` | Computed property returning `header.block_hash`. |
+
+```python
+from bitcoin_whitepaper.pow import mine_block, verify_mined_chain
+
+mined = mine_block(None, (first.record_id,), timestamp=1_700_000_000)
+assert verify_mined_chain((mined,), expected_tip=mined.block_hash)
+```
+
+`mine_block()` performs the existing bounded nonce search and returns a mined
+block. Exhaustion raises `RuntimeError`. `verify_mined_chain()` checks work,
+content commitments, parent links, and the expected tip for an entire sequence.
+As in the timestamp example, using the block's own hash as the expected tip
+demonstrates local consistency rather than an independently published history.
+
+`WorkBlock` does not contain a `TimestampBlock`. It reuses `TimestampHeader`
+through its `WorkHeader`. Its constructor temporarily uses `TimestampBlock`
+to reuse structural validation.
+
+## NetworkBlock: carry the transfers peers need to validate
+
+`NetworkBlock` pairs a `WorkBlock` with the actual signed transfers. A peer needs
+those bodies to check authorization and whether each record being spent remains
+unspent on the candidate branch.
+
+Source: [src/bitcoin_whitepaper/network.py](../src/bitcoin_whitepaper/network.py).
+
+| Member | Type | Description |
+| --- | --- | --- |
+| `work` | `WorkBlock` | Mined header and committed record IDs. |
+| `transfers` | `tuple[Transfer, ...]` | Signed transfer bodies in order. |
+| `block_hash` | `str` | Computed property returning `work.block_hash`. |
+
+```python
+from bitcoin_whitepaper.network import NetworkBlock
+
+network_block = NetworkBlock(mined, (first,))
+assert network_block.work.record_ids == (first.record_id,)
+```
+
+The constructor validates member types. `Node.receive_block()` checks that
+transfer IDs match the mined record IDs and validates the branch. Consequently,
+a `NetworkBlock` can be constructed successfully and still be rejected by a
+node.
+
+## Node: maintain one peer's view of ownership and history
+
+`Node` receives transfers and blocks, mines pending transfers, stores valid
+forks, and selects one branch. Each node has its own independent state.
+
+Source: [src/bitcoin_whitepaper/network.py](../src/bitcoin_whitepaper/network.py).
+
+| Internal member | Type | Description |
+| --- | --- | --- |
+| `_anchors` | `dict[str, OwnershipAnchor \| Transfer]` | Anchors by ID. |
+| `_blocks` | `dict[str, NetworkBlock]` | All accepted blocks by hash. |
+| `_chain` | `tuple[NetworkBlock, ...]` | One selected branch in order. |
+| `_pool` | `tuple[Transfer, ...]` | Ordered pending transfers. |
+| `_target` | `int` | Required fixed work target. |
+
+| Public property | Type | Description |
+| --- | --- | --- |
+| `target` | `int` | Required fixed work target. |
+| `chain` | `tuple[NetworkBlock, ...]` | Selected branch, parent first. |
+| `tip` | `str` | Selected tip hash or `ZERO_HASH`. |
+| `mempool` | `tuple[Transfer, ...]` | Ordered pending transfers. |
+
+`_anchors` maps record IDs to trusted initial ownership records. Its current
+annotation permits `Transfer` values, but initialization only inserts
+`OwnershipAnchor` objects. `_blocks` maps block hashes to accepted blocks.
+
+`_chain` is one complete selected branch. `_blocks` also retains competing
+branches, connected by their parent hashes:
+
+```text
+Known blocks:
+    A -> B -> C
+          \-> D -> E -> F
+
+Selected _chain: (A, B, D, E, F)
+_blocks retains: A, B, C, D, E, F
+```
+
+### Node methods
+
+- `Node(anchors, target=DEMO_TARGET)` accepts an
+  `Iterable[OwnershipAnchor]`, checks unique coin references and valid public
+  keys, and configures a fixed work target.
+- `receive_transfer(transfer: Transfer) -> bool` replays the selected chain
+  and pending pool, then accepts a new authorized unspent-record transfer.
+  Duplicates and competing pending spends return `False`.
+- `receive_block(block: NetworkBlock) -> bool` validates the candidate branch
+  independently of pool preferences. It stores a new valid block and selects
+  its branch if strictly longer. A stored side branch also returns `True`.
+  Duplicates, unknown parents, and invalid blocks return `False`.
+- `mine_pending(*, timestamp: int, max_attempts: int = 100_000)` returns a
+  `NetworkBlock`. It mines the ordered pool and validates the result locally.
+  The pool must be nonempty. Broadcasting is a separate operation.
+- `synchronize(peer: Node) -> None` replays the peer's stored blocks through
+  local validation in parent-first order. It does not copy the peer's pending
+  pool.
+- `_branch(tip: str) -> tuple[NetworkBlock, ...]` follows stored parent links
+  backward, then returns the blocks in parent-first order.
+- `_state(chain: tuple[NetworkBlock, ...])` returns
+  `dict[str, OwnershipAnchor | Transfer] | None`. The dictionary maps unspent
+  record IDs to their ownership records; `None` signals invalid contents or
+  transfers. This is a derived state, rebuilt from anchors and the branch.
+
+The module-level `_apply()` helper checks one transfer against a supplied
+unspent-record dictionary. On success it removes the record being spent and adds
+the new one, moving spendable ownership from the sender to the recipient.
+
+### Forks and convergence
+
+All blocks must satisfy the node's configured fixed target. The node selects a
+strictly longer valid branch and keeps its first-seen tip on equal-length ties.
+At a fixed target, branch length represents accumulated work.
+Peers can temporarily select different histories. They converge when they
+receive the same valid blocks and one branch is strictly longer.
+
+When switching branches, the node rebuilds the pool using transfers from the
+old selected branch and existing pending transfers. It removes transfers already
+in the new selected branch, restores eligible transfers and their dependencies,
+and drops conflicts with the new history.
+
+### Example: deliver, confirm, and catch up
+
+```python
+from bitcoin_whitepaper.network import (
+    Node,
+    broadcast_block,
+    broadcast_transfer,
+)
+
+mining_peer, validating_peer, returning_peer = (Node((anchor,)) for _ in range(3))
+assert broadcast_transfer(first, (mining_peer, validating_peer)) == (True, True)
+block = mining_peer.mine_pending(timestamp=1_700_000_060)
+assert broadcast_block(block, (validating_peer,)) == (True,)
+assert mining_peer.tip == validating_peer.tip
+assert validating_peer.mempool == ()
+
+assert returning_peer.chain == ()
+returning_peer.synchronize(validating_peer)
+assert returning_peer.chain == validating_peer.chain
+```
+
+`broadcast_transfer()` and `broadcast_block()` are module-level functions. Each
+takes a record and an `Iterable[Node]`, calls the receiving method on each peer,
+and returns a `tuple[bool, ...]` of acceptance results in peer order.
+
+Delivery is explicit and in memory. There are no sockets, automatic relay, or
+background synchronization. Unknown-parent blocks are rejected; deliver their
+parents and retry, or synchronize from a peer holding the complete history.
