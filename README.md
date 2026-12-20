@@ -6,7 +6,7 @@ The goal is to make the protocol's components runnable and understandable.
 
 Section 1 provides the package, command-line entry points, and learning map.
 Section 2 adds signed ownership transfers; Section 3 links timestamped batches.
-Section 4 adds bounded local mining. Network behavior comes later.
+Section 4 adds bounded local mining; Section 5 connects local peers.
 
 ## Run
 
@@ -172,6 +172,54 @@ or tips return `False`. Empty histories return `False`.
 The fixed-target model has no difficulty adjustment, branch selection, or peer
 agreement yet. No attack-success calculations or hardness analysis are included.
 
+## Section 5: network
+
+Run the local peer demonstration:
+
+```sh
+.venv/bin/python -m bitcoin_whitepaper --section 5
+.venv/bin/bitcoin-whitepaper --section 5
+```
+
+Three independent nodes share externally trusted ownership anchors and a fixed
+work target. Two peers mine competing transfers, exchange blocks, retain their
+first-seen tips on an equal-length tie, and converge when one branch extends.
+A third peer misses the broadcasts and then synchronizes.
+
+Using `anchor` and `first` from the Section 2 example:
+
+```python
+from bitcoin_whitepaper.network import Node, broadcast_block, broadcast_transfer
+
+sender, receiver = Node((anchor,)), Node((anchor,))
+assert broadcast_transfer(first, (sender, receiver)) == (True, True)
+block = sender.mine_pending(timestamp=1_700_000_000)
+assert broadcast_block(block, (receiver,)) == (True,)
+assert sender.tip == receiver.tip
+assert receiver.mempool == ()
+```
+
+Nodes validate signatures, unspent ownership, transfer order, body commitments,
+parent links, and fixed-target work independently. A pool accepts dependent
+transfers in parent-first order and keeps the first valid competing spend.
+Blocks are checked against their own branch, independently of pool preferences.
+Invalid blocks leave the chain and pool unchanged. Duplicate deliveries return
+`False`; valid newly stored forks return `True`, even when the active tip stays.
+
+Every block uses the node's configured target, so a strictly longer valid branch
+also represents more accumulated work. Equal-length ties keep the first-seen
+tip and may persist until another block arrives. A reorganization rebuilds the
+pool from disconnected transfers and existing pending transfers, retaining valid
+dependencies and dropping spends that conflict with the selected chain.
+
+`node.synchronize(peer)` replays all stored branches in parent-first order,
+validating each block locally. Pending transfers are not copied. Unknown-parent
+blocks are rejected without buffering; synchronize or deliver their parents and
+retry. There is no automatic relay, peer discovery, socket transport, or clock
+validation. Mining uses the existing bounded search and requires a nonempty
+pool. Anchors remain external fixtures; issuance and fees come in Section 6.
+Full branch replay and retaining all valid forks favor clarity over scalability.
+
 ## Learning order
 
 1. Introduction — project foundation and section map.
@@ -187,7 +235,7 @@ agreement yet. No attack-success calculations or hardness analysis are included.
 11. Calculations — excluded; no attack-success calculations or hardness analysis.
 12. Conclusion — an integrated local payment demonstration.
 
-Sections 1 through 4 are implemented. All other included sections are planned.
+Sections 1 through 5 are implemented. All other included sections are planned.
 
 ## Model boundaries
 

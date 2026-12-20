@@ -8,7 +8,7 @@ SECTIONS = (
     ("Transactions", "implemented: signed ownership transfers"),
     ("Timestamp Server", "implemented: linked timestamp batches"),
     ("Proof-of-Work", "implemented: bounded nonce mining"),
-    ("Network", "planned"),
+    ("Network", "implemented: local peers, forks, and synchronization"),
     ("Incentive", "planned"),
     ("Reclaiming Disk Space", "planned: compact proofs only; no full-node pruning"),
     ("Simplified Payment Verification", "planned"),
@@ -98,6 +98,39 @@ def demonstrate_proof_of_work() -> None:
     print("Local proof of work does not select a shared network history.")
 
 
+def demonstrate_network() -> None:
+    from .crypto import Wallet
+    from .network import Node, broadcast_block, broadcast_transfer
+    from .transactions import OwnershipAnchor, create_transfer
+
+    alice, bob, carol = Wallet(), Wallet(), Wallet()
+    anchor = OwnershipAnchor("section-5-demo-coin", alice.public_key)
+    peers = tuple(Node((anchor,)) for _ in range(3))
+    left, right, returning = peers
+    first = create_transfer(anchor, bob.public_key, alice)
+    alternative = create_transfer(anchor, carol.public_key, alice)
+    broadcast_transfer(first, (left,))
+    broadcast_transfer(alternative, (right,))
+    left_block = left.mine_pending(timestamp=1_700_000_000)
+    right_block = right.mine_pending(timestamp=1_700_000_001)
+    broadcast_block(left_block, (right,))
+    broadcast_block(right_block, (left,))
+
+    print("Section 5: Network")
+    print("Three local peers share externally trusted initial ownership.")
+    print(f"Equal-length forks retain first-seen tips: {left.tip != right.tip}")
+    continuation = create_transfer(alternative, bob.public_key, carol)
+    broadcast_transfer(continuation, (right,))
+    extension = right.mine_pending(timestamp=1_700_000_060)
+    broadcast_block(extension, (left,))
+    print(f"Peers converge after branch extension: {left.tip == right.tip}")
+    print(f"Returning peer missed both blocks: {not returning.chain}")
+    returning.synchronize(left)
+    print(f"All peers synchronized: {len({peer.tip for peer in peers}) == 1}")
+    print(f"Shared tip: {left.tip}")
+    print("Delivery is explicit and in memory; ties wait for further blocks.")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(
         description=(
@@ -107,7 +140,7 @@ def main() -> None:
         )
     )
     parser.add_argument(
-        "--section", type=int, choices=(2, 3, 4), help="run an implemented section demo"
+        "--section", type=int, choices=(2, 3, 4, 5), help="run an implemented section demo"
     )
     arguments = parser.parse_args()
     if arguments.section == 2:
@@ -119,9 +152,12 @@ def main() -> None:
     if arguments.section == 4:
         demonstrate_proof_of_work()
         return
+    if arguments.section == 5:
+        demonstrate_network()
+        return
     print("Bitcoin whitepaper in Python")
     print("Learn how signatures, shared history, and independent validation fit together.")
-    print("Explore signed transfers, timestamp batches, and local proof of work.")
+    print("Explore signed transfers, timestamp batches, proof of work, and local peers.")
     print()
     for number, (title, status) in enumerate(SECTIONS, start=1):
         print(f"{number:2}. {title} [{status}]")
