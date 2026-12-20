@@ -8,7 +8,10 @@ from bitcoin_whitepaper.network import (
     NetworkBlock, Node, broadcast_block, broadcast_transfer,
 )
 from bitcoin_whitepaper.pow import DEMO_TARGET, MAX_TARGET, mine_block
-from bitcoin_whitepaper.transactions import OwnershipAnchor, Transfer, create_transfer
+from bitcoin_whitepaper.timestamps import ZERO_HASH
+from bitcoin_whitepaper.transactions import (
+    BLOCK_SUBSIDY, Coinbase, OwnershipAnchor, Transfer, create_transfer,
+)
 
 
 class NetworkTests(unittest.TestCase):
@@ -30,20 +33,26 @@ class NetworkTests(unittest.TestCase):
         self, transfers: tuple[Transfer, ...], previous: NetworkBlock | None = None,
         *, timestamp: int = 0,
     ) -> NetworkBlock:
+        coinbase = Coinbase(
+            previous.coinbase.height + 1 if previous else 1,
+            previous.block_hash if previous else ZERO_HASH,
+            self.alice.public_key, BLOCK_SUBSIDY,
+        )
         return NetworkBlock(
             mine_block(
                 previous.work if previous else None,
-                tuple(t.record_id for t in transfers),
+                (coinbase.record_id,) + tuple(t.record_id for t in transfers),
                 timestamp=timestamp, target=MAX_TARGET, max_attempts=1,
             ),
             transfers,
+            coinbase,
         )
 
     def test_explicit_broadcast_and_confirmation(self) -> None:
         self.assertTrue(self.a.receive_transfer(self.first))
         self.assertEqual(self.b.mempool, ())
         self.assertEqual(broadcast_transfer(self.first, (self.b,)), (True,))
-        block = self.a.mine_pending(timestamp=0, max_attempts=1)
+        block = self.a.mine_pending(self.alice.public_key, timestamp=0, max_attempts=1)
         self.assertEqual(self.b.chain, ())
         self.assertEqual(broadcast_block(block, (self.b,)), (True,))
         self.assertEqual(self.a.tip, self.b.tip)
@@ -59,7 +68,7 @@ class NetworkTests(unittest.TestCase):
         self.assertFalse(self.a.receive_transfer(self.second))
         self.assertTrue(self.a.receive_transfer(self.first))
         self.assertTrue(self.a.receive_transfer(self.second))
-        block = self.a.mine_pending(timestamp=0, max_attempts=1)
+        block = self.a.mine_pending(self.alice.public_key, timestamp=0, max_attempts=1)
         self.assertEqual(block.transfers, (self.first, self.second))
         self.assertTrue(self.b.receive_block(block))
 
@@ -114,7 +123,7 @@ class NetworkTests(unittest.TestCase):
         self.a.receive_block(fork)
         self.assertTrue(self.a.receive_block(extension))
         self.assertEqual(self.a.mempool, (self.first, self.second))
-        recovered = self.a.mine_pending(timestamp=3, max_attempts=1)
+        recovered = self.a.mine_pending(self.alice.public_key, timestamp=3, max_attempts=1)
         self.assertEqual(recovered.transfers, (self.first, self.second))
 
     def test_invalid_block_is_atomic_and_does_not_poison_valid_delivery(self) -> None:
@@ -158,8 +167,10 @@ class NetworkTests(unittest.TestCase):
 
     def test_changed_content_commitment_is_rejected(self) -> None:
         valid = self.block((self.first,))
-        changed_work = replace(valid.work, record_ids=(self.conflict.record_id,))
-        changed = NetworkBlock(changed_work, (self.conflict,))
+        changed_work = replace(
+            valid.work, record_ids=(valid.coinbase.record_id, self.conflict.record_id)
+        )
+        changed = NetworkBlock(changed_work, (self.conflict,), valid.coinbase)
         self.assertFalse(self.a.receive_block(changed))
 
     def test_receiver_enforces_its_target(self) -> None:
@@ -193,14 +204,16 @@ class NetworkTests(unittest.TestCase):
             with self.subTest(target=target), self.assertRaises(ValueError):
                 Node(self.anchors, target=target)
 
-    def test_empty_pool_cannot_be_mined(self) -> None:
-        with self.assertRaisesRegex(ValueError, "empty transfer pool"):
-            self.a.mine_pending(timestamp=0)
+    def test_empty_pool_mines_only_the_coinbase(self) -> None:
+        block = self.a.mine_pending(self.alice.public_key, timestamp=0, max_attempts=1)
+        self.assertEqual(block.transfers, ())
+        self.assertEqual(block.work.record_ids, (block.coinbase.record_id,))
+        self.assertEqual(block.coinbase.amount, BLOCK_SUBSIDY)
 
     def test_mining_failure_preserves_pool_and_chain(self) -> None:
         self.a.receive_transfer(self.first)
         with self.assertRaises(ValueError):
-            self.a.mine_pending(timestamp=0, max_attempts=0)
+            self.a.mine_pending(self.alice.public_key, timestamp=0, max_attempts=0)
         self.assertEqual(self.a.mempool, (self.first,))
         self.assertEqual(self.a.chain, ())
 

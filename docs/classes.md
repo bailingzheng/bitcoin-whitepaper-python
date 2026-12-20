@@ -1,20 +1,29 @@
 # Classes and how they interact
 
-This guide covers the nine application classes implemented in Sections 1–5.
+This guide covers the ten application classes implemented in Sections 1–6.
 Read the Python examples in order; later examples reuse earlier variables.
 
-The model has three parts: wallets authorize transfers, blocks commit to
-records, and nodes independently validate and select a shared history.
+The model has three parts: wallets authorize transfers, blocks retain hashes
+that identify their records, and nodes independently validate and select a
+shared history.
 
-An **ownership record** is an `OwnershipAnchor` or a `Transfer`. It identifies
-who can spend an example coin. A **sender** signs a transfer spending that
+When this guide says a header **commits to** records, it means the header
+contains a hash derived from their ordered IDs. Nodes recompute the hash to
+check that the supplied records and their order match the header. The commitment
+does not establish valid ownership or amounts; those require separate checks.
+
+An **ownership record** is an `OwnershipAnchor`, a `Transfer`, or a `Coinbase`.
+The code uses `OwnershipRecord` as a type alias for that union. Each record
+identifies who can spend an amount. A **sender** signs a transfer spending that
 record; a **recipient** receives control when the transfer is accepted in a
 history. A block's **parent** is the block referenced by its parent hash.
 Peers are nodes that exchange messages; their roles are separate from the
 sender and recipient of a payment.
 
-The current records have no amount field. They model ownership of example
-coins, not BTC balances.
+Amounts are integer example units. A transfer spends one entire input record
+and creates one recipient record; the difference is its fee. Multiple inputs,
+multiple outputs, and change are planned for Section 9. A wallet holds a signing
+key; the node's selected history determines which records remain unspent.
 
 ## Reading the types
 
@@ -71,11 +80,12 @@ Source:
 | --- | --- | --- |
 | `coin_reference` | `str` | Label identifying the example coin. |
 | `owner_key` | `bytes` | Initial owner's public key. |
+| `amount` | `int` | Positive initial amount; defaults to 100 example units. |
 | `record_id` | `str` | Computed hash identifying this anchor. |
 
-The constructor checks that the coin reference is nonempty and the owner key is
-immutable bytes. Public-key validity is checked when verifying ownership or
-initializing a node.
+The constructor checks that the coin reference is nonempty, the owner key is
+immutable bytes, and the amount is a positive integer. Public-key validity is
+checked when verifying ownership or initializing a node.
 
 ```python
 from bitcoin_whitepaper.transactions import OwnershipAnchor
@@ -88,8 +98,9 @@ OwnershipAnchor       Transfer          Transfer
 Alice owns coin ----> Alice -> Bob ----> Bob -> Carol
 ```
 
-Nodes receive anchors as trusted configuration. An anchor does not prove valid
-coin creation; issuance remains outside the currently implemented sections.
+Nodes receive anchors as trusted configuration for examples. An anchor does not
+prove valid coin creation. Nodes can instead start without anchors and obtain
+spendable records through validated coinbase rewards, introduced in Section 6.
 
 ## Transfer: send a coin to a recipient
 
@@ -108,11 +119,12 @@ Source:
 | `previous_id` | `str` | ID of the ownership record being spent. |
 | `owner_key` | `bytes` | Recipient's public key. |
 | `signature` | `bytes` | Sender's signature authorizing this transfer. |
+| `amount` | `int` | Positive amount received by the recipient. |
 | `record_id` | `str` | Computed hash of the complete signed transfer. |
 
-- `_payload() -> dict[str, str]` builds the purpose tag, the ID of the record
-  being spent, and the recipient's key as strings. Dictionary keys are field
-  names.
+- `_payload() -> dict[str, str | int]` builds the purpose tag, the ID of the
+  record being spent, the recipient's key, and the recipient amount. Dictionary
+  keys are field names; the amount is an integer and other values are strings.
 - `signing_message() -> bytes` encodes that payload consistently for signing.
 - `record_id` hashes the complete signed record, including the signature.
 
@@ -135,9 +147,54 @@ supplies the sender's public key. The field name `owner_key` refers to the
 recipient because that person controls the coin after the transfer.
 
 `verify_transfer()` checks one step, assuming the record being spent is trusted.
-`verify_chain()` checks a supplied sequence from an anchor. Signatures establish
-authorization; a node's unspent-record view determines whether the same
-ownership record has already been spent in a particular history.
+It checks authorization and that the recipient amount does not exceed the input
+amount. `verify_chain()` checks a supplied sequence from an anchor. A node's
+unspent-record view determines whether a record has already been spent in a
+particular history.
+
+The optional `fee` argument to `create_transfer()` defaults to zero. The helper
+sets the recipient amount to the input amount minus the fee. For example, a
+100-unit input with a 3-unit fee sends 97 units to the recipient. There is no
+separate change output or stored fee field. Verification derives the fee from
+the two amounts. Amounts are signed, so changing one invalidates the signature.
+
+## Coinbase: issue a block's miner reward
+
+`Coinbase` gives a miner a reward for a valid block. It has no sender signature;
+nodes authorize its amount and placement using the block rules. Its `owner_key`
+identifies the reward recipient, who can later sign a transfer spending it.
+
+Source:
+[src/bitcoin_whitepaper/transactions.py](../src/bitcoin_whitepaper/transactions.py).
+
+| Member | Type | Description |
+| --- | --- | --- |
+| `height` | `int` | Block position on its branch, starting at 1. |
+| `previous_hash` | `str` | Parent hash; `ZERO_HASH` for the first block. |
+| `owner_key` | `bytes` | Reward recipient's public key. |
+| `amount` | `int` | Nonnegative reward in example units. |
+| `record_id` | `str` | Computed hash of the complete coinbase record. |
+
+```python
+from bitcoin_whitepaper.timestamps import ZERO_HASH
+from bitcoin_whitepaper.transactions import BLOCK_SUBSIDY, Coinbase
+
+coinbase = Coinbase(1, ZERO_HASH, alice.public_key, BLOCK_SUBSIDY)
+```
+
+The constructor validates field types, height, parent hash format, and amount.
+A node additionally checks the recipient key, branch position, and reward limit.
+The fixed subsidy is 50 example units. The reward may claim at most that subsidy
+plus the block's transfer fees. A smaller or zero claim is permitted; unclaimed
+units are not assigned to anyone else.
+
+Each network block contains exactly one coinbase. Its record ID is committed
+first in the block's record IDs. A node tracks issuance throughout each branch
+and rejects duplicate coinbases even after their rewards have been spent.
+
+Rewards become spendable after their block is accepted, including in the next
+block. A block cannot spend its own reward. This model omits Bitcoin's coinbase
+maturity delay. A zero-valued reward cannot fund a positive-valued transfer.
 
 ## TimestampHeader: commit to order and batch contents
 
@@ -251,9 +308,9 @@ to reuse structural validation.
 
 ## NetworkBlock: carry the transfers peers need to validate
 
-`NetworkBlock` pairs a `WorkBlock` with the actual signed transfers. A peer needs
-those bodies to check authorization and whether each record being spent remains
-unspent on the candidate branch.
+`NetworkBlock` pairs a `WorkBlock` with one coinbase and the actual signed
+transfers. A peer needs those bodies to validate the reward and check whether
+each record being spent remains unspent on the candidate branch.
 
 Source: [src/bitcoin_whitepaper/network.py](../src/bitcoin_whitepaper/network.py).
 
@@ -261,19 +318,24 @@ Source: [src/bitcoin_whitepaper/network.py](../src/bitcoin_whitepaper/network.py
 | --- | --- | --- |
 | `work` | `WorkBlock` | Mined header and committed record IDs. |
 | `transfers` | `tuple[Transfer, ...]` | Signed transfer bodies in order. |
+| `coinbase` | `Coinbase` | The block's single miner reward. |
 | `block_hash` | `str` | Computed property returning `work.block_hash`. |
 
 ```python
 from bitcoin_whitepaper.network import NetworkBlock
 
-network_block = NetworkBlock(mined, (first,))
-assert network_block.work.record_ids == (first.record_id,)
+network_work = mine_block(
+    None, (coinbase.record_id, first.record_id), timestamp=1_700_000_000
+)
+network_block = NetworkBlock(network_work, (first,), coinbase)
+assert network_block.work.record_ids == (coinbase.record_id, first.record_id)
 ```
 
-The constructor validates member types. `Node.receive_block()` checks that
-transfer IDs match the mined record IDs and validates the branch. Consequently,
-a `NetworkBlock` can be constructed successfully and still be rejected by a
-node.
+The constructor validates member types. `Node.receive_block()` checks that the
+coinbase ID followed by the ordered transfer IDs matches the mined record IDs,
+then validates the branch. Consequently, a `NetworkBlock` can be constructed
+successfully and still be rejected by a node. The transfer tuple may be empty;
+the coinbase still gives the block a nonempty batch of record IDs.
 
 ## Node: maintain one peer's view of ownership and history
 
@@ -284,7 +346,7 @@ Source: [src/bitcoin_whitepaper/network.py](../src/bitcoin_whitepaper/network.py
 
 | Internal member | Type | Description |
 | --- | --- | --- |
-| `_anchors` | `dict[str, OwnershipAnchor \| Transfer]` | Anchors by ID. |
+| `_anchors` | `dict[str, OwnershipAnchor]` | Trusted initial records by ID. |
 | `_blocks` | `dict[str, NetworkBlock]` | All accepted blocks by hash. |
 | `_chain` | `tuple[NetworkBlock, ...]` | One selected branch in order. |
 | `_pool` | `tuple[Transfer, ...]` | Ordered pending transfers. |
@@ -297,9 +359,8 @@ Source: [src/bitcoin_whitepaper/network.py](../src/bitcoin_whitepaper/network.py
 | `tip` | `str` | Selected tip hash or `ZERO_HASH`. |
 | `mempool` | `tuple[Transfer, ...]` | Ordered pending transfers. |
 
-`_anchors` maps record IDs to trusted initial ownership records. Its current
-annotation permits `Transfer` values, but initialization only inserts
-`OwnershipAnchor` objects. `_blocks` maps block hashes to accepted blocks.
+`_anchors` maps record IDs to trusted initial ownership records and can be empty.
+`_blocks` maps block hashes to accepted blocks.
 
 `_chain` is one complete selected branch. `_blocks` also retains competing
 branches, connected by their parent hashes:
@@ -325,22 +386,28 @@ _blocks retains: A, B, C, D, E, F
   independently of pool preferences. It stores a new valid block and selects
   its branch if strictly longer. A stored side branch also returns `True`.
   Duplicates, unknown parents, and invalid blocks return `False`.
-- `mine_pending(*, timestamp: int, max_attempts: int = 100_000)` returns a
-  `NetworkBlock`. It mines the ordered pool and validates the result locally.
-  The pool must be nonempty. Broadcasting is a separate operation.
+- `mine_pending(miner_key: bytes, *, timestamp: int,
+  max_attempts: int = 100_000)` returns a `NetworkBlock`. It mines the ordered
+  pool plus a coinbase paying the subsidy and all fees to `miner_key`. An empty
+  pool produces a coinbase-only block. It validates the result locally;
+  broadcasting is a separate operation.
 - `synchronize(peer: Node) -> None` replays the peer's stored blocks through
   local validation in parent-first order. It does not copy the peer's pending
   pool.
 - `_branch(tip: str) -> tuple[NetworkBlock, ...]` follows stored parent links
   backward, then returns the blocks in parent-first order.
 - `_state(chain: tuple[NetworkBlock, ...])` returns
-  `dict[str, OwnershipAnchor | Transfer] | None`. The dictionary maps unspent
-  record IDs to their ownership records; `None` signals invalid contents or
-  transfers. This is a derived state, rebuilt from anchors and the branch.
+  `dict[str, OwnershipRecord] | None`. The dictionary maps unspent record IDs to
+  their ownership records; `None` signals invalid contents, transfers, or
+  rewards. For each block, it applies transfers, sums their fees, validates the
+  reward, and only then adds the coinbase to the unspent state. It rebuilds
+  this state from anchors and the branch and tracks all issued coinbase IDs.
 
-The module-level `_apply()` helper checks one transfer against a supplied
-unspent-record dictionary. On success it removes the record being spent and adds
-the new one, moving spendable ownership from the sender to the recipient.
+The module-level `_apply()` helper takes a `dict[str, OwnershipRecord]` and a
+`Transfer`, returning `int | None`. On success it removes the record being spent,
+adds the recipient's record, and returns the fee, which can be zero. On rejection
+it leaves the dictionary unchanged and returns `None`. Callers use `is None` to
+distinguish rejection from a successful transfer with zero fee.
 
 ### Forks and convergence
 
@@ -354,6 +421,9 @@ When switching branches, the node rebuilds the pool using transfers from the
 old selected branch and existing pending transfers. It removes transfers already
 in the new selected branch, restores eligible transfers and their dependencies,
 and drops conflicts with the new history.
+Rewards from disconnected blocks are removed from the derived ownership state;
+pending transfers depending on those rewards are dropped unless the new
+selected branch also provides the record they spend.
 
 ### Example: deliver, confirm, and catch up
 
@@ -366,7 +436,7 @@ from bitcoin_whitepaper.network import (
 
 mining_peer, validating_peer, returning_peer = (Node((anchor,)) for _ in range(3))
 assert broadcast_transfer(first, (mining_peer, validating_peer)) == (True, True)
-block = mining_peer.mine_pending(timestamp=1_700_000_060)
+block = mining_peer.mine_pending(alice.public_key, timestamp=1_700_000_060)
 assert broadcast_block(block, (validating_peer,)) == (True,)
 assert mining_peer.tip == validating_peer.tip
 assert validating_peer.mempool == ()
@@ -383,3 +453,22 @@ and returns a `tuple[bool, ...]` of acceptance results in peer order.
 Delivery is explicit and in memory. There are no sockets, automatic relay, or
 background synchronization. Unknown-parent blocks are rejected; deliver their
 parents and retry, or synchronize from a peer holding the complete history.
+
+### Example: start without anchors and pay a fee
+
+```python
+reward_peer, other_peer = Node(()), Node(())
+initial = reward_peer.mine_pending(alice.public_key, timestamp=1_700_000_000)
+assert broadcast_block(initial, (other_peer,)) == (True,)
+payment = create_transfer(initial.coinbase, bob.public_key, alice, fee=2)
+assert payment.amount == 48
+assert broadcast_transfer(payment, (reward_peer, other_peer)) == (True, True)
+confirmed = reward_peer.mine_pending(carol.public_key, timestamp=1_700_000_060)
+assert confirmed.coinbase.amount == BLOCK_SUBSIDY + 2
+assert broadcast_block(confirmed, (other_peer,)) == (True,)
+assert reward_peer.chain == other_peer.chain
+```
+
+Alice spends the entire 50-unit reward: Bob receives 48 units and Carol's miner
+reward is 52 units. Alice gets no change record. Splitting an amount between a
+recipient and the sender's change remains a Section 9 feature.

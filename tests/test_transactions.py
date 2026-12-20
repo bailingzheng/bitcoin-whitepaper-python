@@ -2,6 +2,7 @@
 
 from dataclasses import FrozenInstanceError, replace
 import unittest
+from typing import cast
 
 from bitcoin_whitepaper.crypto import Wallet, verify
 from bitcoin_whitepaper.transactions import (
@@ -119,7 +120,7 @@ class OwnershipTests(unittest.TestCase):
             self.first,
             signature=self.alice.sign(
                 self.first.signing_message().replace(
-                    b"ownership-transfer/v1", b"another-purpose/v1"
+                    b"ownership-transfer/v2", b"another-purpose/v1"
                 )
             ),
         )
@@ -131,6 +132,52 @@ class OwnershipTests(unittest.TestCase):
 
     def test_empty_history_only_checks_anchor(self) -> None:
         self.assertTrue(verify_chain(self.anchor, ()))
+
+    def test_zero_fee_preserves_the_entire_input_amount(self) -> None:
+        self.assertEqual(self.first.amount, self.anchor.amount)
+        self.assertEqual(self.second.amount, self.first.amount)
+
+    def test_fees_reduce_the_recipient_amount_at_each_step(self) -> None:
+        first = create_transfer(self.anchor, self.bob.public_key, self.alice, fee=3)
+        second = create_transfer(first, self.carol.public_key, self.bob, fee=2)
+        self.assertEqual(first.amount, self.anchor.amount - 3)
+        self.assertEqual(second.amount, self.anchor.amount - 5)
+        self.assertTrue(verify_chain(self.anchor, (first, second)))
+
+    def test_changing_recipient_amount_invalidates_signature(self) -> None:
+        changed = replace(self.first, amount=self.first.amount - 1)
+        self.assertNotEqual(changed.record_id, self.first.record_id)
+        self.assertFalse(verify_transfer(self.anchor, changed))
+
+    def test_a_valid_signature_cannot_create_more_than_the_input_amount(self) -> None:
+        inflated = replace(self.first, amount=self.anchor.amount + 1)
+        inflated = replace(
+            inflated, signature=self.alice.sign(inflated.signing_message())
+        )
+        self.assertTrue(
+            verify(self.alice.public_key, inflated.signature, inflated.signing_message())
+        )
+        self.assertFalse(verify_transfer(self.anchor, inflated))
+
+    def test_anchor_amount_is_part_of_its_identifier(self) -> None:
+        changed = replace(self.anchor, amount=self.anchor.amount + 1)
+        self.assertNotEqual(changed.record_id, self.anchor.record_id)
+        self.assertFalse(verify_transfer(changed, self.first))
+
+    def test_invalid_amounts_are_rejected(self) -> None:
+        for amount in (0, -1, True, False, 1.5, "100"):
+            with self.subTest(amount=amount):
+                with self.assertRaises(ValueError):
+                    replace(self.anchor, amount=amount)
+                with self.assertRaises(ValueError):
+                    replace(self.first, amount=amount)
+
+    def test_invalid_fees_and_fees_consuming_the_input_are_rejected(self) -> None:
+        for fee in (-1, True, False, 1.5, "1", self.anchor.amount, self.anchor.amount + 1):
+            with self.subTest(fee=fee), self.assertRaises(ValueError):
+                create_transfer(
+                    self.anchor, self.bob.public_key, self.alice, fee=cast(int, fee)
+                )
 
 
 class SignatureTests(unittest.TestCase):

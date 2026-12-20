@@ -9,7 +9,7 @@ SECTIONS = (
     ("Timestamp Server", "implemented: linked timestamp batches"),
     ("Proof-of-Work", "implemented: bounded nonce mining"),
     ("Network", "implemented: local peers, forks, and synchronization"),
-    ("Incentive", "planned"),
+    ("Incentive", "implemented: issuance and transaction fees"),
     ("Reclaiming Disk Space", "planned: compact proofs only; no full-node pruning"),
     ("Simplified Payment Verification", "planned"),
     ("Combining and Splitting Value", "planned"),
@@ -111,8 +111,8 @@ def demonstrate_network() -> None:
     alternative = create_transfer(anchor, carol.public_key, alice)
     broadcast_transfer(first, (left,))
     broadcast_transfer(alternative, (right,))
-    left_block = left.mine_pending(timestamp=1_700_000_000)
-    right_block = right.mine_pending(timestamp=1_700_000_001)
+    left_block = left.mine_pending(alice.public_key, timestamp=1_700_000_000)
+    right_block = right.mine_pending(carol.public_key, timestamp=1_700_000_001)
     broadcast_block(left_block, (right,))
     broadcast_block(right_block, (left,))
 
@@ -121,7 +121,7 @@ def demonstrate_network() -> None:
     print(f"Equal-length forks retain first-seen tips: {left.tip != right.tip}")
     continuation = create_transfer(alternative, bob.public_key, carol)
     broadcast_transfer(continuation, (right,))
-    extension = right.mine_pending(timestamp=1_700_000_060)
+    extension = right.mine_pending(carol.public_key, timestamp=1_700_000_060)
     broadcast_block(extension, (left,))
     print(f"Peers converge after branch extension: {left.tip == right.tip}")
     print(f"Returning peer missed both blocks: {not returning.chain}")
@@ -129,6 +129,30 @@ def demonstrate_network() -> None:
     print(f"All peers synchronized: {len({peer.tip for peer in peers}) == 1}")
     print(f"Shared tip: {left.tip}")
     print("Delivery is explicit and in memory; ties wait for further blocks.")
+
+
+def demonstrate_incentive() -> None:
+    from .crypto import Wallet
+    from .network import Node, broadcast_block, broadcast_transfer
+    from .transactions import BLOCK_SUBSIDY, create_transfer
+
+    alice, bob, miner = Wallet(), Wallet(), Wallet()
+    mining_peer, validating_peer = Node(()), Node(())
+    first = mining_peer.mine_pending(alice.public_key, timestamp=1_700_000_000)
+    broadcast_block(first, (validating_peer,))
+    payment = create_transfer(first.coinbase, bob.public_key, alice, fee=2)
+    broadcast_transfer(payment, (mining_peer, validating_peer))
+    second = mining_peer.mine_pending(miner.public_key, timestamp=1_700_000_060)
+    broadcast_block(second, (validating_peer,))
+
+    print("Section 6: Incentive")
+    print("Peers start with no external ownership anchors.")
+    print(f"Initial reward to Alice: {first.coinbase.amount} example units")
+    print(f"Alice -> Bob: {payment.amount} units; fee: 2 units; no change output")
+    print(f"Next reward: subsidy {BLOCK_SUBSIDY} + fees 2 = {second.coinbase.amount}")
+    print(f"Peers agree on history: {mining_peer.chain == validating_peer.chain}")
+    print(f"Shared tip: {mining_peer.tip}")
+    print("Rewards are spendable in the next block; no coinbase maturity delay.")
 
 
 def main() -> None:
@@ -140,7 +164,7 @@ def main() -> None:
         )
     )
     parser.add_argument(
-        "--section", type=int, choices=(2, 3, 4, 5), help="run an implemented section demo"
+        "--section", type=int, choices=(2, 3, 4, 5, 6), help="run an implemented section demo"
     )
     arguments = parser.parse_args()
     if arguments.section == 2:
@@ -154,6 +178,9 @@ def main() -> None:
         return
     if arguments.section == 5:
         demonstrate_network()
+        return
+    if arguments.section == 6:
+        demonstrate_incentive()
         return
     print("Bitcoin whitepaper in Python")
     print("Learn how signatures, shared history, and independent validation fit together.")

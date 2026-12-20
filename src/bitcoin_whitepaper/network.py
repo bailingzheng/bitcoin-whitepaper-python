@@ -1,4 +1,4 @@
-"""Section 5: explicitly delivered messages between independent local nodes."""
+"""Sections 5–6: local peers, branch selection, and validated miner rewards."""
 
 from collections.abc import Iterable
 from dataclasses import dataclass
@@ -6,17 +6,27 @@ from dataclasses import dataclass
 from .crypto import is_valid_public_key
 from .pow import DEMO_TARGET, MAX_TARGET, WorkBlock, mine_block, verify_mined_chain
 from .timestamps import ZERO_HASH
-from .transactions import OwnershipAnchor, Transfer, verify_transfer
+from .transactions import (
+    BLOCK_SUBSIDY,
+    Coinbase,
+    OwnershipAnchor,
+    OwnershipRecord,
+    Transfer,
+    verify_transfer,
+)
 
 
 @dataclass(frozen=True)
 class NetworkBlock:
     work: WorkBlock
     transfers: tuple[Transfer, ...]
+    coinbase: Coinbase
 
     def __post_init__(self) -> None:
         if not isinstance(self.work, WorkBlock):
             raise ValueError("work must be a WorkBlock")
+        if not isinstance(self.coinbase, Coinbase):
+            raise ValueError("coinbase must be a Coinbase")
         if not isinstance(self.transfers, tuple) or not all(
             isinstance(transfer, Transfer) for transfer in self.transfers
         ):
@@ -28,14 +38,15 @@ class NetworkBlock:
 
 
 def _apply(
-    unspent: dict[str, OwnershipAnchor | Transfer], transfer: Transfer
-) -> bool:
+    unspent: dict[str, OwnershipRecord], transfer: Transfer
+) -> int | None:
+    """Apply an authorized spend and return its fee, or None on rejection."""
     previous = unspent.get(transfer.previous_id)
     if previous is None or not verify_transfer(previous, transfer):
-        return False
+        return None
     del unspent[transfer.previous_id]
     unspent[transfer.record_id] = transfer
-    return True
+    return previous.amount - transfer.amount
 
 
 class Node:
@@ -50,7 +61,7 @@ class Node:
     ) -> None:
         if type(target) is not int or not 1 <= target <= MAX_TARGET:
             raise ValueError("target must be an integer from 1 through 2**256 - 1")
-        self._anchors: dict[str, OwnershipAnchor | Transfer] = {}
+        self._anchors: dict[str, OwnershipAnchor] = {}
         references: set[str] = set()
         for anchor in anchors:
             if not isinstance(anchor, OwnershipAnchor) or not is_valid_public_key(
@@ -92,14 +103,36 @@ class Node:
 
     def _state(
         self, chain: tuple[NetworkBlock, ...]
-    ) -> dict[str, OwnershipAnchor | Transfer] | None:
-        unspent = self._anchors.copy()
-        for block in chain:
-            if block.work.record_ids != tuple(t.record_id for t in block.transfers):
+    ) -> dict[str, OwnershipRecord] | None:
+        unspent: dict[str, OwnershipRecord] = dict(self._anchors)
+        issued: set[str] = set()
+        previous_hash = ZERO_HASH
+        for height, block in enumerate(chain, start=1):
+            coinbase = block.coinbase
+            expected_ids = (coinbase.record_id,) + tuple(
+                t.record_id for t in block.transfers
+            )
+            if block.work.record_ids != expected_ids:
                 return None
+            fees = 0
             for transfer in block.transfers:
-                if not _apply(unspent, transfer):
+                fee = _apply(unspent, transfer)
+                if fee is None:
                     return None
+                fees += fee
+            if (
+                coinbase.record_id in issued
+                or coinbase.height != height
+                or coinbase.previous_hash != previous_hash
+                or not is_valid_public_key(coinbase.owner_key)
+                or coinbase.amount > BLOCK_SUBSIDY + fees
+            ):
+                return None
+            issued.add(coinbase.record_id)
+            # Rewards enter the state after this block's transfers, so they
+            # become spendable in later blocks without a maturity delay.
+            unspent[coinbase.record_id] = coinbase
+            previous_hash = block.block_hash
         return unspent
 
     def receive_transfer(self, transfer: Transfer) -> bool:
@@ -111,9 +144,9 @@ class Node:
         if any(t.record_id == transfer.record_id for t in self._pool):
             return False
         for pending in self._pool:
-            if not _apply(unspent, pending):
+            if _apply(unspent, pending) is None:
                 raise RuntimeError("invalid internal transfer pool")
-        if not _apply(unspent, transfer):
+        if _apply(unspent, transfer) is None:
             return False
         self._pool += (transfer,)
         return True
@@ -146,7 +179,7 @@ class Node:
             while remaining:
                 accepted: list[Transfer] = []
                 for transfer in remaining.values():
-                    if _apply(unspent, transfer):
+                    if _apply(unspent, transfer) is not None:
                         accepted.append(transfer)
                 if not accepted:
                     break
@@ -158,19 +191,30 @@ class Node:
         return True
 
     def mine_pending(
-        self, *, timestamp: int, max_attempts: int = 100_000
+        self, miner_key: bytes, *, timestamp: int, max_attempts: int = 100_000
     ) -> NetworkBlock:
-        """Mine the ordered pool and accept locally; broadcasting is explicit."""
-        if not self._pool:
-            raise ValueError("cannot mine an empty transfer pool")
+        """Mine the pool plus its reward; an empty pool yields only the reward."""
+        if not is_valid_public_key(miner_key):
+            raise ValueError("miner_key must be a compressed secp256k1 public key")
+        unspent = self._state(self._chain)
+        assert unspent is not None
+        fees = 0
+        for transfer in self._pool:
+            fee = _apply(unspent, transfer)
+            if fee is None:
+                raise RuntimeError("invalid internal transfer pool")
+            fees += fee
+        coinbase = Coinbase(
+            len(self._chain) + 1, self.tip, miner_key, BLOCK_SUBSIDY + fees
+        )
         work = mine_block(
             self._chain[-1].work if self._chain else None,
-            tuple(t.record_id for t in self._pool),
+            (coinbase.record_id,) + tuple(t.record_id for t in self._pool),
             timestamp=timestamp,
             target=self.target,
             max_attempts=max_attempts,
         )
-        block = NetworkBlock(work, self._pool)
+        block = NetworkBlock(work, self._pool, coinbase)
         if not self.receive_block(block):
             raise RuntimeError("locally mined block failed validation")
         return block

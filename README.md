@@ -7,6 +7,9 @@ The goal is to make the protocol's components runnable and understandable.
 Section 1 provides the package, command-line entry points, and learning map.
 Section 2 adds signed ownership transfers; Section 3 links timestamped batches.
 Section 4 adds bounded local mining; Section 5 connects local peers.
+Section 6 adds integer amounts, transaction fees, and miner rewards.
+
+For a class-by-class explanation, see [docs/classes.md](docs/classes.md).
 
 ## Run
 
@@ -54,21 +57,29 @@ assert verify_chain(anchor, (first, second))
 ```
 
 The anchor explicitly supplies initial ownership; it does not validate issuance.
-Each immutable transfer commits to the previous record and next owner's public
-key using a purpose-tagged canonical JSON signing message. Its identifier hashes
-the complete signed record. Public keys and signatures are bytes; identifiers
-are lowercase SHA-256 hex strings. Keys remain in memory and are regenerated for
-each demo run. The program displays only public record identifiers.
+Its default amount is 100 example integer units. Since Section 6, every transfer
+also has a positive amount: the recipient receives the entire input amount
+minus an optional fee, defaulting to zero. There is one input and one recipient;
+multiple inputs, outputs, and change remain in Section 9. Amounts are example
+units, not BTC. Booleans, floats, and nonpositive amounts are rejected.
+Each immutable transfer commits to the record being spent, the recipient's
+public key, and the recipient amount using a purpose-tagged canonical JSON
+signing message. Its identifier hashes the complete signed record. Public keys
+and signatures are bytes; identifiers are lowercase SHA-256 hex strings. Keys
+remain in memory and are regenerated for each demo run. The program displays
+only public record identifiers.
 
-`create_transfer` requires the preceding owner's wallet. `verify_chain` checks
+`create_transfer` requires the sender's wallet. `verify_chain` checks
 the entire supplied history from the anchor; `verify_transfer` checks one step
 assuming its predecessor is already verified. An empty history only checks the
 anchor's key encoding. Malformed field types and references raise `ValueError`
 at construction; malformed key encodings and invalid signatures fail verification.
 
-These checks establish authorization, not uniqueness: two separately signed
-histories can both verify. There is no spent-coin view yet. Issuance, shared
-history, and value accounting are introduced in later sections.
+These checks establish authorization and reject amounts exceeding inputs, but
+two competing signed histories can both verify. Standalone chain verification
+has no spent-coin view; Section 5's nodes add it, and Section 6 adds issuance and
+fees. Amount-bearing anchors and transfers use version 2 serialization tags;
+their IDs and signatures differ from the earlier amount-free format.
 
 Run the behavioral tests with:
 
@@ -169,8 +180,9 @@ checks content commitments, parent links, and the required external tip hash.
 Invalid verifier targets raise `ValueError`; mismatched work, contents, links,
 or tips return `False`. Empty histories return `False`.
 
-The fixed-target model has no difficulty adjustment, branch selection, or peer
-agreement yet. No attack-success calculations or hardness analysis are included.
+The standalone fixed-target verifier does not select a branch or establish peer
+agreement. There is no difficulty adjustment. No attack-success calculations or
+hardness analysis are included.
 
 ## Section 5: network
 
@@ -191,17 +203,18 @@ Using `anchor` and `first` from the Section 2 example:
 ```python
 from bitcoin_whitepaper.network import Node, broadcast_block, broadcast_transfer
 
-sender, receiver = Node((anchor,)), Node((anchor,))
-assert broadcast_transfer(first, (sender, receiver)) == (True, True)
-block = sender.mine_pending(timestamp=1_700_000_000)
-assert broadcast_block(block, (receiver,)) == (True,)
-assert sender.tip == receiver.tip
-assert receiver.mempool == ()
+mining_peer, other_peer = Node((anchor,)), Node((anchor,))
+assert broadcast_transfer(first, (mining_peer, other_peer)) == (True, True)
+block = mining_peer.mine_pending(alice.public_key, timestamp=1_700_000_000)
+assert broadcast_block(block, (other_peer,)) == (True,)
+assert mining_peer.tip == other_peer.tip
+assert other_peer.mempool == ()
 ```
 
-Nodes validate signatures, unspent ownership, transfer order, body commitments,
-parent links, and fixed-target work independently. A pool accepts dependent
-transfers in parent-first order and keeps the first valid competing spend.
+Nodes validate signatures, unspent ownership, amounts, transfer order, body
+commitments, parent links, and fixed-target work independently. A pool accepts
+dependent transfers in parent-first order and keeps the first valid competing
+spend.
 Blocks are checked against their own branch, independently of pool preferences.
 Invalid blocks leave the chain and pool unchanged. Duplicate deliveries return
 `False`; valid newly stored forks return `True`, even when the active tip stays.
@@ -216,9 +229,66 @@ dependencies and dropping spends that conflict with the selected chain.
 validating each block locally. Pending transfers are not copied. Unknown-parent
 blocks are rejected without buffering; synchronize or deliver their parents and
 retry. There is no automatic relay, peer discovery, socket transport, or clock
-validation. Mining uses the existing bounded search and requires a nonempty
-pool. Anchors remain external fixtures; issuance and fees come in Section 6.
+validation. Mining uses the existing bounded search. Since Section 6, every
+network block also includes one validated coinbase reward, and mining requires
+an explicit miner public key. An empty pool produces a coinbase-only block.
+Anchors remain optional external fixtures.
 Full branch replay and retaining all valid forks favor clarity over scalability.
+
+## Section 6: incentive
+
+Run the issuance and fee demonstration:
+
+```sh
+.venv/bin/python -m bitcoin_whitepaper --section 6
+.venv/bin/bitcoin-whitepaper --section 6
+```
+
+Two peers start without anchors. One mines a 50-unit reward to Alice, who sends
+48 units to Bob with a 2-unit fee. The next block pays its miner a new 50-unit
+subsidy plus that fee, and both peers independently validate the history.
+
+```python
+from bitcoin_whitepaper.transactions import BLOCK_SUBSIDY
+
+issuing_peer, validating_peer = Node(()), Node(())
+initial = issuing_peer.mine_pending(alice.public_key, timestamp=1_700_000_000)
+assert broadcast_block(initial, (validating_peer,)) == (True,)
+payment = create_transfer(initial.coinbase, bob.public_key, alice, fee=2)
+assert payment.amount == BLOCK_SUBSIDY - 2
+assert broadcast_transfer(payment, (issuing_peer, validating_peer)) == (True, True)
+paid = issuing_peer.mine_pending(carol.public_key, timestamp=1_700_000_060)
+assert paid.coinbase.amount == BLOCK_SUBSIDY + 2
+assert broadcast_block(paid, (validating_peer,)) == (True,)
+assert issuing_peer.chain == validating_peer.chain
+```
+
+`create_transfer()` takes a nonnegative integer `fee` smaller than the input
+amount. Fees are derived during validation as the input amount minus recipient
+amount; they are not a separate trusted field. The helper spends the whole input
+to one recipient. Sending only part of an input and returning change to the
+sender is not implemented yet.
+
+`Coinbase` is an immutable record with `height`, `previous_hash`, `owner_key`,
+`amount`, and a computed `record_id`. Its amount is nonnegative. Each
+`NetworkBlock` requires a separate `coinbase` field alongside `work` and
+`transfers`. Its ordered work commitments must be the coinbase ID first, then
+the IDs of the transfer bodies. No network block may omit or duplicate its
+coinbase. Standalone Section 3 and Section 4 block formats are unchanged.
+
+Nodes replay each candidate branch to validate reward height and parent, the
+recipient key, and a reward cap of 50 units plus that block's valid transfer
+fees. Mining claims the full amount; smaller claims, including zero, are valid.
+Nodes retain issued coinbase IDs throughout branch validation, including spent
+rewards, to reject repeated issuance. Competing branches are checked separately.
+Invalid blocks leave node state unchanged. Reorganization removes disconnected
+rewards and drops pending spends that no longer have a valid input.
+
+A reward can be spent after its block is accepted, including in the next block,
+but not within its own block. The model omits Bitcoin's coinbase maturity delay,
+halvings, and monetary schedule. There are no BTC conversion rules or wallet
+balance APIs. Block capacity limits and fee-based transaction selection are
+also outside the current model: mining still includes all pending transfers.
 
 ## Learning order
 
@@ -235,7 +305,7 @@ Full branch replay and retaining all valid forks favor clarity over scalability.
 11. Calculations — excluded; no attack-success calculations or hardness analysis.
 12. Conclusion — an integrated local payment demonstration.
 
-Sections 1 through 5 are implemented. All other included sections are planned.
+Sections 1 through 6 are implemented. All other included sections are planned.
 
 ## Model boundaries
 
