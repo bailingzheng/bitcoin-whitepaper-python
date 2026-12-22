@@ -2,34 +2,17 @@
 
 import hashlib
 import json
-import re
 from collections.abc import Iterable
 from dataclasses import dataclass
 
+from .merkle import _is_hash, _validate_records, merkle_root
 
 ZERO_HASH = "0" * 64
-
-
-def _is_hash(value: str) -> bool:
-    return isinstance(value, str) and re.fullmatch(r"[0-9a-f]{64}", value) is not None
-
-
-def _validate_records(record_ids: tuple[str, ...]) -> None:
-    if not isinstance(record_ids, tuple) or not record_ids:
-        raise ValueError("record_ids must be a nonempty immutable tuple")
-    if not all(_is_hash(record_id) for record_id in record_ids):
-        raise ValueError("record IDs must be lowercase SHA-256 hex digests")
 
 
 def _hash_payload(payload: dict[str, object]) -> str:
     encoded = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()
     return hashlib.sha256(encoded).hexdigest()
-
-
-def _content_hash(record_ids: tuple[str, ...]) -> str:
-    return _hash_payload(
-        {"purpose": "bitcoin-whitepaper/timestamp-content/v1", "record_ids": record_ids}
-    )
 
 
 @dataclass(frozen=True)
@@ -48,7 +31,7 @@ class TimestampHeader:
     def block_hash(self) -> str:
         return _hash_payload(
             {
-                "purpose": "bitcoin-whitepaper/timestamp-header/v1",
+                "purpose": "bitcoin-whitepaper/timestamp-header/v2",
                 "previous_hash": self.previous_hash,
                 "timestamp": self.timestamp,
                 "content_hash": self.content_hash,
@@ -82,7 +65,7 @@ def create_timestamp_block(
     header = TimestampHeader(
         previous.block_hash if previous is not None else ZERO_HASH,
         timestamp,
-        _content_hash(record_ids),
+        merkle_root(record_ids),
     )
     return TimestampBlock(header, record_ids)
 
@@ -98,7 +81,7 @@ def verify_timestamp_chain(
     for block in blocks:
         if block.header.previous_hash != previous_hash:
             return False
-        if block.header.content_hash != _content_hash(block.record_ids):
+        if block.header.content_hash != merkle_root(block.record_ids):
             return False
         previous_hash = block.block_hash
         found_block = True

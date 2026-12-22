@@ -10,7 +10,7 @@ SECTIONS = (
     ("Proof-of-Work", "implemented: bounded nonce mining"),
     ("Network", "implemented: local peers, forks, and synchronization"),
     ("Incentive", "implemented: issuance and transaction fees"),
-    ("Reclaiming Disk Space", "planned: compact proofs only; no full-node pruning"),
+    ("Reclaiming Disk Space", "implemented: compact proofs only; no full-node pruning"),
     ("Simplified Payment Verification", "planned"),
     ("Combining and Splitting Value", "planned"),
     ("Privacy", "planned"),
@@ -155,6 +155,38 @@ def demonstrate_incentive() -> None:
     print("Rewards are spendable in the next block; no coinbase maturity delay.")
 
 
+def demonstrate_reclaiming_disk_space() -> None:
+    from .crypto import Wallet
+    from .merkle import create_merkle_proof, verify_merkle_proof
+    from .pow import mine_block, verify_work
+    from .transactions import OwnershipAnchor, OwnershipRecord, create_transfer
+
+    alice = Wallet()
+    records: list[OwnershipRecord] = [
+        OwnershipAnchor("section-7-demo-coin", alice.public_key)
+    ]
+    for _ in range(8):
+        records.append(create_transfer(records[-1], alice.public_key, alice))
+    record_ids = tuple(record.record_id for record in records)
+    block = mine_block(None, record_ids, timestamp=1_700_000_000)
+    payment, header = records[-1], block.header
+    proof = create_merkle_proof(record_ids, len(records) - 1)
+    retained_hash = header.block_hash
+    del records, record_ids, block
+
+    print("Section 7: Reclaiming Disk Space")
+    print(f"Retained record: {payment.record_id}")
+    print(f"Batch records: {proof.record_count}; retained sibling hashes: {len(proof.siblings)}")
+    print(f"Mined header hash preserved: {header.block_hash == retained_hash}")
+    print(f"Header work verified: {verify_work(header)}")
+    print(
+        "Inclusion verified without other record bodies: "
+        f"{verify_merkle_proof(payment.record_id, proof, expected_root=header.timestamp_header.content_hash)}"
+    )
+    print("Inclusion alone does not validate ownership, amounts, or a selected chain.")
+    print("Compact retention only; full nodes still retain complete blocks.")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(
         description=(
@@ -164,7 +196,7 @@ def main() -> None:
         )
     )
     parser.add_argument(
-        "--section", type=int, choices=(2, 3, 4, 5, 6), help="run an implemented section demo"
+        "--section", type=int, choices=(2, 3, 4, 5, 6, 7), help="run an implemented section demo"
     )
     arguments = parser.parse_args()
     if arguments.section == 2:
@@ -181,6 +213,9 @@ def main() -> None:
         return
     if arguments.section == 6:
         demonstrate_incentive()
+        return
+    if arguments.section == 7:
+        demonstrate_reclaiming_disk_space()
         return
     print("Bitcoin whitepaper in Python")
     print("Learn how signatures, shared history, and independent validation fit together.")

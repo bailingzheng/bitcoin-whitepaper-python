@@ -8,6 +8,7 @@ Section 1 provides the package, command-line entry points, and learning map.
 Section 2 adds signed ownership transfers; Section 3 links timestamped batches.
 Section 4 adds bounded local mining; Section 5 connects local peers.
 Section 6 adds integer amounts, transaction fees, and miner rewards.
+Section 7 adds Merkle commitments and compact inclusion proofs.
 
 For a class-by-class explanation, see [docs/classes.md](docs/classes.md).
 
@@ -290,6 +291,58 @@ halvings, and monetary schedule. There are no BTC conversion rules or wallet
 balance APIs. Block capacity limits and fee-based transaction selection are
 also outside the current model: mining still includes all pending transfers.
 
+## Section 7: reclaiming disk space
+
+Run the compact retention demonstration:
+
+```sh
+.venv/bin/python -m bitcoin_whitepaper --section 7
+.venv/bin/bitcoin-whitepaper --section 7
+```
+
+The demo mines a batch of nine ownership records, retains one record, its Merkle
+proof, and the mined header, then drops the other records and full batch. It
+verifies inclusion using the retained header's content commitment.
+
+```python
+from bitcoin_whitepaper.merkle import create_merkle_proof, verify_merkle_proof
+
+# Reuse the mined network block from the Section 5 example.
+payment_proof = create_merkle_proof(block.work.record_ids, 1)
+retained_header = block.work.header
+assert verify_merkle_proof(
+    first.record_id,
+    payment_proof,
+    expected_root=retained_header.timestamp_header.content_hash,
+)
+```
+
+`MerkleProof` stores a zero-based `leaf_index`, a positive `record_count`, and an
+immutable tuple of sibling hashes ordered from leaf to root. Creation requires
+a nonempty tuple of lowercase SHA-256 record IDs and a valid integer index.
+Booleans are rejected for counts and indices. Malformed construction raises
+`ValueError`; verification returns `False` for mismatches, malformed record IDs
+or expected roots, and missing or extra siblings. A singleton needs no siblings.
+Proofs contain one sibling per tree level rather than every record ID.
+
+The model uses tagged SHA-256 hashes: leaves hash byte `0x00` plus the record
+ID's decoded bytes; pairs hash `0x01` plus the two decoded child hashes. Odd
+levels duplicate the final hash. The root hashes `0x02`, the ASCII decimal record
+count, `:`, and the decoded top hash. The count is part of the commitment.
+This is a custom educational encoding, not Bitcoin's Merkle encoding.
+
+Since Section 7, `TimestampHeader.content_hash` contains this count-bound Merkle
+root throughout timestamp, mining, and network blocks. Timestamp headers use
+the `bitcoin-whitepaper/timestamp-header/v2` serialization tag. Earlier generated
+block hashes change; there is no persisted ledger or legacy-format support.
+
+The expected root must come from a separately retained or trusted header.
+Inclusion establishes a record's presence in that commitment; authorization,
+amount validity, work, and selection of a shared history require their own
+checks. Header-chain verification remains in Section 8. Full nodes still retain
+complete blocks to replay branches and synchronize peers. This section
+demonstrates compact proof retention, without full-node pruning or disk storage.
+
 ## Learning order
 
 1. Introduction — project foundation and section map.
@@ -305,7 +358,7 @@ also outside the current model: mining still includes all pending transfers.
 11. Calculations — excluded; no attack-success calculations or hardness analysis.
 12. Conclusion — an integrated local payment demonstration.
 
-Sections 1 through 6 are implemented. All other included sections are planned.
+Sections 1 through 7 are implemented. All other included sections are planned.
 
 ## Model boundaries
 

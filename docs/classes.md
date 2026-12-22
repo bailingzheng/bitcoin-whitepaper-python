@@ -1,6 +1,6 @@
 # Classes and how they interact
 
-This guide covers the ten application classes implemented in Sections 1–6.
+This guide covers the eleven application classes implemented in Sections 1–7.
 Read the Python examples in order; later examples reuse earlier variables.
 
 The model has three parts: wallets authorize transfers, blocks retain hashes
@@ -208,7 +208,7 @@ Source:
 | --- | --- | --- |
 | `previous_hash` | `str` | Parent hash; `ZERO_HASH` for the first block. |
 | `timestamp` | `int` | Caller-supplied nonnegative time label. |
-| `content_hash` | `str` | Hash committing to the ordered record IDs. |
+| `content_hash` | `str` | Merkle commitment to ordered IDs and count. |
 | `block_hash` | `str` | Computed hash identifying this timestamp header. |
 
 The constructor validates hash formats and requires a nonnegative integer
@@ -220,6 +220,10 @@ The meaning of the parent hash depends on the block format:
 - Inside a mined block, it identifies the parent `WorkBlock`.
 
 The first block uses `ZERO_HASH`, a string of 64 zeroes.
+
+Since Section 7, content commitments use a count-bound Merkle root. The header's
+serialization tag is `bitcoin-whitepaper/timestamp-header/v2`; regenerated block
+hashes differ from earlier sections' original encoding.
 
 ## TimestampBlock: retain the header and its record IDs
 
@@ -472,3 +476,50 @@ assert reward_peer.chain == other_peer.chain
 Alice spends the entire 50-unit reward: Bob receives 48 units and Carol's miner
 reward is 52 units. Alice gets no change record. Splitting an amount between a
 recipient and the sender's change remains a Section 9 feature.
+
+## MerkleProof: retain one record's inclusion path
+
+`MerkleProof` keeps the sibling hashes needed to link a record ID to the content
+commitment in a header. Verification needs the record ID, this proof, and an
+expected root; other record bodies and the complete ID list can be discarded
+by the proof holder.
+
+Source: [src/bitcoin_whitepaper/merkle.py](../src/bitcoin_whitepaper/merkle.py).
+
+| Member | Type | Description |
+| --- | --- | --- |
+| `leaf_index` | `int` | Zero-based record position in the batch. |
+| `record_count` | `int` | Positive number of records in the batch. |
+| `siblings` | `tuple[str, ...]` | Sibling hashes from leaf to root. |
+
+```python
+from bitcoin_whitepaper.merkle import create_merkle_proof, verify_merkle_proof
+
+proof = create_merkle_proof(block.work.record_ids, 1)
+retained_header = block.work.header
+assert verify_merkle_proof(
+    first.record_id,
+    proof,
+    expected_root=retained_header.timestamp_header.content_hash,
+)
+```
+
+`create_merkle_proof(record_ids, leaf_index)` requires a nonempty immutable ID
+tuple and an integer index within that batch. `merkle_root(record_ids)` returns
+the commitment used by timestamp and work blocks. The tree uses tagged SHA-256
+leaf and pair hashes, duplicates the final hash on odd levels, and binds the
+record count into its root. The encoding is specified in
+[README.md](../README.md#section-7-reclaiming-disk-space).
+
+The constructor rejects malformed fields with `ValueError`, including boolean
+indices and counts. `verify_merkle_proof(record_id, proof, *, expected_root)`
+checks the required path length, odd-level duplication, position, and root.
+Mismatches return `False`. A singleton proof has no siblings. Proofs are frozen
+dataclasses; their sibling tuples are immutable.
+
+The root must come from a separately retained or trusted header. Inclusion does
+not validate signatures, amounts, work, or a selected chain. The Section 7 demo
+drops the other record bodies while retaining one record, its proof, and its
+header. Full nodes still keep complete blocks for replay and synchronization;
+this model does not implement full-node pruning. Section 8 will add header-chain
+verification.

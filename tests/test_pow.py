@@ -55,13 +55,13 @@ class ProofOfWorkTests(unittest.TestCase):
         self.assertTrue(self.check_chain(history))
 
     def test_attempt_limit_excludes_next_nonce(self) -> None:
-        # This fixed payload's first qualifying default-target nonce is 70.
-        with self.assertRaisesRegex(RuntimeError, "70 attempts"):
-            mine_block(None, ("a" * 64,), timestamp=1_700_000_000, max_attempts=70)
+        # With the Section 7 commitment, the first qualifying nonce is 130.
+        with self.assertRaisesRegex(RuntimeError, "130 attempts"):
+            mine_block(None, ("a" * 64,), timestamp=1_700_000_000, max_attempts=130)
         block = mine_block(
-            None, ("a" * 64,), timestamp=1_700_000_000, max_attempts=71
+            None, ("a" * 64,), timestamp=1_700_000_000, max_attempts=131
         )
-        self.assertEqual(block.header.nonce, 70)
+        self.assertEqual(block.header.nonce, 130)
         self.assertEqual(block.header.target, DEMO_TARGET)
         self.assertTrue(verify_work(block.header))
 

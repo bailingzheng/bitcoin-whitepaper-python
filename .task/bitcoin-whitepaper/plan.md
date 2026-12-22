@@ -8,6 +8,8 @@ The canonical reference is [Bitcoin: A Peer-to-Peer Electronic Cash System](http
 Prepare and review the plan before adding implementation files. Implement one
 section at a time; each section gets a focused plan, runnable example where
 applicable, and appropriate verification before moving to the next section.
+For future sections, present the written section plan and wait for explicit user
+approval before changing implementation files.
 
 ## Branch
 
@@ -80,3 +82,4 @@ tests that merely repeat declarations or implementation details.
 | [.task/bitcoin-whitepaper/plans/2026-12-19-004.md](plans/2026-12-19-004.md) | Section 4: bounded nonce mining and fixed-target proof-of-work verification |
 | [.task/bitcoin-whitepaper/plans/2026-12-20-001.md](plans/2026-12-20-001.md) | Section 5: local peers, transfer pools, forks, reorganization, and synchronization |
 | [.task/bitcoin-whitepaper/plans/2026-12-20-002.md](plans/2026-12-20-002.md) | Section 6: integer amounts, transaction fees, and validated miner rewards |
+| [.task/bitcoin-whitepaper/plans/2026-12-22-001.md](plans/2026-12-22-001.md) | Section 7: Merkle commitments and compact inclusion records |
