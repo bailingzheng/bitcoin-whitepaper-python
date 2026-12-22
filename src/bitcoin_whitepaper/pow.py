@@ -2,10 +2,10 @@
 
 import hashlib
 import json
-import re
 from collections.abc import Iterable
 from dataclasses import dataclass, replace
 
+from .merkle import _is_hash, merkle_root
 from .timestamps import (
     ZERO_HASH,
     TimestampBlock,
@@ -96,6 +96,30 @@ def mine_block(
     raise RuntimeError(f"no proof of work found in {max_attempts} attempts")
 
 
+def verify_header_chain(
+    headers: Iterable[WorkHeader],
+    *,
+    expected_tip: str,
+    expected_target: int = DEMO_TARGET,
+) -> bool:
+    """Verify links and fixed-target work against an external tip, without bodies."""
+    _validate_target(expected_target)
+    if not _is_hash(expected_tip):
+        return False
+    previous_hash = ZERO_HASH
+    found_header = False
+    for header in headers:
+        if not isinstance(header, WorkHeader):
+            return False
+        if header.timestamp_header.previous_hash != previous_hash:
+            return False
+        if not verify_work(header, expected_target=expected_target):
+            return False
+        previous_hash = header.block_hash
+        found_header = True
+    return found_header and previous_hash == expected_tip
+
+
 def verify_mined_chain(
     blocks: Iterable[WorkBlock],
     *,
@@ -104,23 +128,15 @@ def verify_mined_chain(
 ) -> bool:
     """Verify content, links, work, and the external tip; do not select a history."""
     _validate_target(expected_target)
-    if not isinstance(expected_tip, str) or not re.fullmatch(
-        r"[0-9a-f]{64}", expected_tip
-    ):
+    if not _is_hash(expected_tip):
         return False
-    previous_hash = ZERO_HASH
-    found_block = False
+    headers: list[WorkHeader] = []
     for block in blocks:
-        timestamp_header = block.header.timestamp_header
-        if timestamp_header.previous_hash != previous_hash:
+        if not isinstance(block, WorkBlock):
             return False
-        batch = create_timestamp_block(
-            None, block.record_ids, timestamp=timestamp_header.timestamp
-        )
-        if timestamp_header.content_hash != batch.header.content_hash:
+        if block.header.timestamp_header.content_hash != merkle_root(block.record_ids):
             return False
-        if not verify_work(block.header, expected_target=expected_target):
-            return False
-        previous_hash = block.block_hash
-        found_block = True
-    return found_block and previous_hash == expected_tip
+        headers.append(block.header)
+    return verify_header_chain(
+        headers, expected_tip=expected_tip, expected_target=expected_target
+    )

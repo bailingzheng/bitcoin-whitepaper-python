@@ -83,3 +83,4 @@ tests that merely repeat declarations or implementation details.
 | [.task/bitcoin-whitepaper/plans/2026-12-20-001.md](plans/2026-12-20-001.md) | Section 5: local peers, transfer pools, forks, reorganization, and synchronization |
 | [.task/bitcoin-whitepaper/plans/2026-12-20-002.md](plans/2026-12-20-002.md) | Section 6: integer amounts, transaction fees, and validated miner rewards |
 | [.task/bitcoin-whitepaper/plans/2026-12-22-001.md](plans/2026-12-22-001.md) | Section 7: Merkle commitments and compact inclusion records |
+| [.task/bitcoin-whitepaper/plans/2026-12-22-002.md](plans/2026-12-22-002.md) | Section 8: header-chain verification and payment inclusion with confirmation counts |

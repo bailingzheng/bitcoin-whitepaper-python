@@ -11,7 +11,7 @@ SECTIONS = (
     ("Network", "implemented: local peers, forks, and synchronization"),
     ("Incentive", "implemented: issuance and transaction fees"),
     ("Reclaiming Disk Space", "implemented: compact proofs only; no full-node pruning"),
-    ("Simplified Payment Verification", "planned"),
+    ("Simplified Payment Verification", "implemented: headers and payment inclusion"),
     ("Combining and Splitting Value", "planned"),
     ("Privacy", "planned"),
     ("Calculations", "excluded: attack-success calculations and hardness analysis"),
@@ -187,6 +187,48 @@ def demonstrate_reclaiming_disk_space() -> None:
     print("Compact retention only; full nodes still retain complete blocks.")
 
 
+def demonstrate_simplified_payment_verification() -> None:
+    from .crypto import Wallet
+    from .merkle import create_merkle_proof
+    from .network import Node
+    from .pow import verify_header_chain
+    from .spv import payment_confirmations
+    from .transactions import create_transfer
+
+    alice, bob, miner = Wallet(), Wallet(), Wallet()
+    node = Node(())
+    issued = node.mine_pending(alice.public_key, timestamp=1_700_000_000)
+    payment = create_transfer(issued.coinbase, bob.public_key, alice, fee=2)
+    node.receive_transfer(payment)
+    confirmed = node.mine_pending(miner.public_key, timestamp=1_700_000_060)
+    node.mine_pending(miner.public_key, timestamp=1_700_000_120)
+    headers = tuple(block.work.header for block in node.chain)
+    proof = create_merkle_proof(confirmed.work.record_ids, 1)
+    containing_hash = confirmed.block_hash
+    # Retaining the published tip separately models the external trust input.
+    published_tip = node.tip
+    record_id = payment.record_id
+    del node, issued, confirmed, payment
+
+    confirmations = payment_confirmations(
+        record_id, proof, headers,
+        block_hash=containing_hash, expected_tip=published_tip,
+    )
+    mismatched = payment_confirmations(
+        "0" * 64, proof, headers,
+        block_hash=containing_hash, expected_tip=published_tip,
+    )
+    print("Section 8: Simplified Payment Verification")
+    print(f"Retained headers: {len(headers)}; full block bodies discarded")
+    print(f"Published tip (retained separately): {published_tip}")
+    print(f"Header chain verified: {verify_header_chain(headers, expected_tip=published_tip)}")
+    print(f"Payment: {record_id}")
+    print(f"Payment confirmations: {confirmations}")
+    print(f"Mismatched payment rejected: {mismatched == 0}")
+    print("The supplied tip must be trusted separately; no network history is selected.")
+    print("Inclusion does not check signatures, amounts, rewards, or unspent status.")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(
         description=(
@@ -196,7 +238,8 @@ def main() -> None:
         )
     )
     parser.add_argument(
-        "--section", type=int, choices=(2, 3, 4, 5, 6, 7), help="run an implemented section demo"
+        "--section", type=int, choices=(2, 3, 4, 5, 6, 7, 8),
+        help="run an implemented section demo",
     )
     arguments = parser.parse_args()
     if arguments.section == 2:
@@ -216,6 +259,9 @@ def main() -> None:
         return
     if arguments.section == 7:
         demonstrate_reclaiming_disk_space()
+        return
+    if arguments.section == 8:
+        demonstrate_simplified_payment_verification()
         return
     print("Bitcoin whitepaper in Python")
     print("Learn how signatures, shared history, and independent validation fit together.")

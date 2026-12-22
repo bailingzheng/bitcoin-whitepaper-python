@@ -9,6 +9,7 @@ Section 2 adds signed ownership transfers; Section 3 links timestamped batches.
 Section 4 adds bounded local mining; Section 5 connects local peers.
 Section 6 adds integer amounts, transaction fees, and miner rewards.
 Section 7 adds Merkle commitments and compact inclusion proofs.
+Section 8 checks header histories and counts payment confirmations.
 
 For a class-by-class explanation, see [docs/classes.md](docs/classes.md).
 
@@ -339,9 +340,68 @@ block hashes change; there is no persisted ledger or legacy-format support.
 The expected root must come from a separately retained or trusted header.
 Inclusion establishes a record's presence in that commitment; authorization,
 amount validity, work, and selection of a shared history require their own
-checks. Header-chain verification remains in Section 8. Full nodes still retain
+checks. Section 8 adds header-chain verification. Full nodes still retain
 complete blocks to replay branches and synchronize peers. This section
 demonstrates compact proof retention, without full-node pruning or disk storage.
+
+## Section 8: simplified payment verification
+
+Run the demonstration using retained headers and an inclusion proof:
+
+```sh
+.venv/bin/python -m bitcoin_whitepaper --section 8
+.venv/bin/bitcoin-whitepaper --section 8
+```
+
+A local full node issues a reward, confirms a payment, and mines one more block.
+The demo retains the headers, payment ID, containing block hash, and Merkle
+proof, then discards the node and full block bodies. It verifies the header
+chain, reports two confirmations, and rejects a mismatched payment ID.
+
+Using the payment and mined block from the Section 6 example:
+
+```python
+from bitcoin_whitepaper.pow import verify_header_chain
+from bitcoin_whitepaper.spv import payment_confirmations
+
+headers = tuple(item.work.header for item in issuing_peer.chain)
+published_tip = issuing_peer.tip  # Retain separately as the external tip.
+proof = create_merkle_proof(paid.work.record_ids, 1)
+assert verify_header_chain(headers, expected_tip=published_tip)
+assert payment_confirmations(
+    payment.record_id,
+    proof,
+    headers,
+    block_hash=paid.block_hash,
+    expected_tip=published_tip,
+) == 1
+```
+
+`verify_header_chain(headers, *, expected_tip, expected_target=DEMO_TARGET)`
+accepts an iterable of `WorkHeader` objects. It requires a nonempty chain from
+the zero parent, links each header to its predecessor's mined hash, checks every
+header's declared target and work, and matches the final hash to `expected_tip`.
+Malformed elements or tips, broken links, missing headers, and invalid work or
+targets return `False`. Invalid verifier target settings raise `ValueError`.
+Full-block verification reuses these checks and also checks body commitments.
+
+`payment_confirmations(record_id, proof, headers, *, block_hash, expected_tip,
+expected_target=DEMO_TARGET)` verifies the supplied header chain before checking
+the proof against the exact containing header's content commitment. It accepts
+streamed headers, retaining them in a tuple for verification and lookup. It
+returns zero if the chain, containing block, or inclusion proof fails to verify;
+invalid verifier target settings raise `ValueError`.
+
+The containing block counts as one confirmation; each subsequent header adds
+one. A payment in the tip has one confirmation. These counts describe the
+supplied history; they do not prescribe a threshold for accepting a payment.
+
+The expected tip must come from a separately retained publication or trusted
+source. Checking a supplied history does not establish that it is the network's
+preferred or latest history. There is no peer discovery or automatic header
+branch selection. These APIs do not check signatures, amounts, reward rules,
+or whether an included record remains unspent. Full nodes continue validating
+complete blocks. The model keeps its custom serialization and fixed target.
 
 ## Learning order
 
@@ -358,7 +418,7 @@ demonstrates compact proof retention, without full-node pruning or disk storage.
 11. Calculations — excluded; no attack-success calculations or hardness analysis.
 12. Conclusion — an integrated local payment demonstration.
 
-Sections 1 through 7 are implemented. All other included sections are planned.
+Sections 1 through 8 are implemented. All other included sections are planned.
 
 ## Model boundaries
 

@@ -1,6 +1,7 @@
 # Classes and how they interact
 
-This guide covers the eleven application classes implemented in Sections 1–7.
+This guide covers the eleven application classes and lightweight verification
+functions implemented in Sections 1–8.
 Read the Python examples in order; later examples reuse earlier variables.
 
 The model has three parts: wallets authorize transfers, blocks retain hashes
@@ -521,5 +522,59 @@ The root must come from a separately retained or trusted header. Inclusion does
 not validate signatures, amounts, work, or a selected chain. The Section 7 demo
 drops the other record bodies while retaining one record, its proof, and its
 header. Full nodes still keep complete blocks for replay and synchronization;
-this model does not implement full-node pruning. Section 8 will add header-chain
+this model does not implement full-node pruning. Section 8 adds header-chain
 verification.
+
+## Simplified payment verification: connect a proof to a header history
+
+Section 8 adds functions that combine existing `WorkHeader` and `MerkleProof`
+objects. A verifier retains the headers and one record's proof, while full nodes
+keep complete blocks and check their transactions.
+
+Sources: [src/bitcoin_whitepaper/pow.py](../src/bitcoin_whitepaper/pow.py) and
+[src/bitcoin_whitepaper/spv.py](../src/bitcoin_whitepaper/spv.py).
+
+`verify_header_chain(headers, *, expected_tip, expected_target=DEMO_TARGET)`
+returns `bool`. It checks a nonempty history starting at `ZERO_HASH`, parent
+links between mined header hashes, every header's configured target and work,
+and the final hash against the required external tip. It accepts an iterable
+of `WorkHeader` objects without needing record IDs or transaction bodies.
+Malformed elements or tips and mismatched chains return `False`. Invalid
+verifier target settings raise `ValueError`. Full-block verification reuses
+these checks and additionally verifies body commitments.
+
+`payment_confirmations(record_id, proof, headers, *, block_hash, expected_tip,
+expected_target=DEMO_TARGET)` returns `int`. It retains the header iterable in a
+tuple, verifies the entire history, locates the containing header by its exact
+`block_hash`, and checks the proof against that header's `content_hash`.
+
+The containing block contributes one confirmation, and each following header
+contributes one more. Failure to verify the history or proof, or absence of the
+containing block, returns zero. Invalid verifier target settings raise
+`ValueError`.
+
+Reuse the fee-paying payment and confirmed block from the earlier example:
+
+```python
+from bitcoin_whitepaper.pow import verify_header_chain
+from bitcoin_whitepaper.spv import payment_confirmations
+
+headers = tuple(item.work.header for item in reward_peer.chain)
+published_tip = reward_peer.tip  # Model a separately retained publication.
+payment_proof = create_merkle_proof(confirmed.work.record_ids, 1)
+assert verify_header_chain(headers, expected_tip=published_tip)
+assert payment_confirmations(
+    payment.record_id,
+    payment_proof,
+    headers,
+    block_hash=confirmed.block_hash,
+    expected_tip=published_tip,
+) == 1
+```
+
+The expected tip must come from a separately retained or trusted source. These
+functions check the supplied history without choosing the network's preferred
+or latest history. Inclusion does not validate signatures, amounts, rewards,
+or whether the record remains unspent. A later spend preserves the earlier
+record's historical inclusion. Confirmation counts describe that inclusion;
+the model does not prescribe an acceptance threshold.
