@@ -1,10 +1,14 @@
 # Classes and how they interact
 
-<!-- markdownlint-configure-file {"MD013": {"tables": false}} -->
+<!-- markdownlint-configure-file
+{"MD013": {"tables": false}, "MD024": {"siblings_only": true}}
+-->
 
 The current model has twelve application classes. Wallets retain signing keys,
 transactions assign value to keys, and nodes independently validate and select
-mined histories. Related functions are documented beside the classes they use.
+mined histories. Each entry lists attributes and computed properties in a table,
+then describes constructors and important methods under **Methods**. Module-level
+helpers appear under **Related functions** beside the classes they use.
 Read the examples in order; later examples reuse earlier variables.
 
 ## Index
@@ -47,15 +51,22 @@ remain available for spending. Private keys stay inside the wallet API.
 
 Source: [src/bitcoin_whitepaper/crypto.py](../src/bitcoin_whitepaper/crypto.py).
 
-| Member | Type | Description |
+### Attributes
+
+| Attribute | Type | Description |
 | --- | --- | --- |
 | `_keys` | `dict[bytes, ec.EllipticCurvePrivateKey]` | Maps each compressed public key to its retained private signing key. |
 
-- `new_receiving_key() -> bytes` generates and retains a key pair and returns
-  its compressed public key. Use it for receiving and change.
-- `sign(message: bytes, *, public_key: bytes) -> bytes` selects the matching
-  retained key and creates a library-backed secp256k1 signature. An unknown or
-  malformed selection raises `ValueError`.
+### Methods
+
+`Wallet()` creates an empty in-memory key map.
+
+`new_receiving_key() -> bytes` generates and retains a key pair and returns
+its compressed public key. Use it for receiving and change.
+
+`sign(message: bytes, *, public_key: bytes) -> bytes` selects the matching
+retained key and creates a library-backed secp256k1 signature. An unknown or
+malformed selection raises `ValueError`.
 
 ```python
 from bitcoin_whitepaper.crypto import Wallet, verify
@@ -66,6 +77,8 @@ bob_key = bob.new_receiving_key()
 signature = alice.sign(b"example authorization", public_key=alice_key)
 assert verify(alice_key, signature, b"example authorization")
 ```
+
+### Related functions
 
 The module-level `is_valid_public_key()` checks compressed-key encoding.
 `verify(public_key, signature, message)` returns `False` for malformed keys,
@@ -80,13 +93,22 @@ signature; a node authorizes its amount and placement using block rules.
 Source:
 [src/bitcoin_whitepaper/transactions.py](../src/bitcoin_whitepaper/transactions.py).
 
-| Member | Type | Description |
+### Attributes
+
+| Attribute | Type | Description |
 | --- | --- | --- |
 | `height` | `int` | One-based position of the containing block on its branch. |
 | `previous_hash` | `str` | Parent mined-block hash, or `ZERO_HASH` for the first block. |
 | `owner_key` | `bytes` | Compressed public key of the reward recipient. |
 | `amount` | `int` | Nonnegative claimed reward in example units. |
 | `record_id` | `str` | Computed digest of the complete reward, including its branch position. |
+
+### Methods
+
+`Coinbase(height, previous_hash, owner_key, amount)` checks a positive integer
+height, parent-hash format, immutable key bytes, and a nonnegative integer
+amount. Invalid fields raise `ValueError`. A node checks key encoding and
+issuance rules when validating the containing block.
 
 A node requires the correct height and parent, a valid receiving key, and an
 amount no greater than `BLOCK_SUBSIDY + fees`. The fixed subsidy is 50 units.
@@ -102,12 +124,20 @@ commitment nested inside each work header.
 Source:
 [src/bitcoin_whitepaper/timestamps.py](../src/bitcoin_whitepaper/timestamps.py).
 
-| Member | Type | Description |
+### Attributes
+
+| Attribute | Type | Description |
 | --- | --- | --- |
 | `previous_hash` | `str` | Previous mined-block hash; `ZERO_HASH` for the first block. |
 | `timestamp` | `int` | Caller-supplied nonnegative time label. |
 | `content_hash` | `str` | Merkle root committing to the ordered record IDs and their count. |
 | `block_hash` | `str` | Digest of this timestamp header; a work header derives a separate mined hash from it. |
+
+### Methods
+
+`TimestampHeader(previous_hash, timestamp, content_hash)` checks hash formats
+and requires a nonnegative integer timestamp. Invalid fields raise
+`ValueError`; it does not establish valid work or batch contents.
 
 Hash fields must be lowercase SHA-256 hex strings. Timestamps must be integers;
 booleans, negative values, and floats are rejected. Clock accuracy and increasing
@@ -120,12 +150,23 @@ Its hash commits to the nested header hash, nonce, and target.
 
 Source: [src/bitcoin_whitepaper/pow.py](../src/bitcoin_whitepaper/pow.py).
 
-| Member | Type | Description |
+### Attributes
+
+| Attribute | Type | Description |
 | --- | --- | --- |
 | `timestamp_header` | `TimestampHeader` | Parent, time, and batch commitment. |
 | `nonce` | `int` | Nonnegative counter varied while mining. |
 | `target` | `int` | Declared maximum permitted work-hash value. |
 | `block_hash` | `str` | Computed SHA-256 digest of the work header. |
+
+### Methods
+
+`WorkHeader(timestamp_header, nonce, target)` requires a `TimestampHeader`,
+a nonnegative integer nonce, and an integer target from 1 through
+`2**256 - 1`. Invalid fields raise `ValueError`. Construction does not check
+that the resulting hash satisfies the target.
+
+### Related functions
 
 `verify_work(header, expected_target=DEMO_TARGET)` requires the declared target
 to match the verifier's configuration, then checks that the hash's integer
@@ -145,11 +186,21 @@ commitment. It carries identifiers rather than the transaction bodies.
 
 Source: [src/bitcoin_whitepaper/pow.py](../src/bitcoin_whitepaper/pow.py).
 
-| Member | Type | Description |
+### Attributes
+
+| Attribute | Type | Description |
 | --- | --- | --- |
 | `header` | `WorkHeader` | Mined header committing to the batch and its parent. |
 | `record_ids` | `tuple[str, ...]` | Nonempty immutable ordered batch of record IDs. |
 | `block_hash` | `str` | Property forwarding `header.block_hash`. |
+
+### Methods
+
+`WorkBlock(header, record_ids)` requires a `WorkHeader` and a nonempty
+immutable tuple of lowercase SHA-256 IDs. Invalid fields raise `ValueError`.
+Full-block verification checks their commitment against the header.
+
+### Related functions
 
 `mine_block(previous, record_ids, *, timestamp, target=DEMO_TARGET,
 max_attempts=100_000)` searches nonces from zero through `max_attempts - 1`.
@@ -168,12 +219,20 @@ reward. Nodes need these bodies to validate authorization, value, and issuance.
 
 Source: [src/bitcoin_whitepaper/network.py](../src/bitcoin_whitepaper/network.py).
 
-| Member | Type | Description |
+### Attributes
+
+| Attribute | Type | Description |
 | --- | --- | --- |
 | `work` | `WorkBlock` | Mined header and ordered record commitments. |
 | `transactions` | `tuple[Transaction, ...]` | Immutable payment bodies in execution order; may be empty. |
 | `coinbase` | `Coinbase` | The block's required miner reward. |
 | `block_hash` | `str` | Property forwarding `work.block_hash`. |
+
+### Methods
+
+`NetworkBlock(work, transactions, coinbase)` checks the `WorkBlock`, immutable
+tuple of `Transaction` bodies, and `Coinbase` types. Invalid fields raise
+`ValueError`; nodes perform work, commitment, and transaction validation.
 
 The committed IDs must be exactly the coinbase ID followed by the transaction
 IDs in order. Construction checks member types. A node additionally checks work,
@@ -187,7 +246,9 @@ Each node stores and validates its own branches and pending transactions.
 
 Source: [src/bitcoin_whitepaper/network.py](../src/bitcoin_whitepaper/network.py).
 
-| Member | Type | Description |
+### Attributes
+
+| Attribute | Type | Description |
 | --- | --- | --- |
 | `_target` | `int` | Fixed work target required for accepted blocks. |
 | `_blocks` | `dict[str, NetworkBlock]` | Accepted blocks by hash, including valid competing branches. |
@@ -198,30 +259,44 @@ Source: [src/bitcoin_whitepaper/network.py](../src/bitcoin_whitepaper/network.py
 | `tip` | `str` | Selected tip hash, or `ZERO_HASH` for an empty chain. |
 | `mempool` | `tuple[Transaction, ...]` | Read-only pending transaction tuple. |
 
-### Methods and validation
+### Methods
 
-- `Node(target=DEMO_TARGET)` configures a fixed target from 1 through
-  `2**256 - 1`; booleans and nonintegers are rejected.
-- `receive_transaction(transaction) -> bool` replays the selected chain and
-  pool, then accepts an authorized spend of available outputs. Duplicates,
-  missing inputs, competing spends, and invalid transactions return `False`.
-- `receive_block(block) -> bool` validates the candidate branch independently
-  of pool preferences. Valid forks are stored; a strictly longer branch becomes
-  active. Equal-length ties retain the first-seen tip. Invalid blocks, unknown
-  parents, and duplicate deliveries return `False`.
-- `mine_pending(miner_key, *, timestamp, max_attempts=100_000)` mines the ordered
-  pool and a reward claiming the subsidy plus fees. An empty pool produces only
-  a reward. It validates the result locally; broadcasting is separate.
-- `synchronize(peer)` replays the peer's stored branches in parent-first order
-  through local validation. Pending transactions are not copied.
-- `_branch(tip)` follows stored parent hashes and returns a branch in forward
-  order. `_state(chain)` derives its unspent-output mapping or returns `None`
-  for invalid transaction bodies, commitments, or rewards.
+`Node(target=DEMO_TARGET)` configures a fixed target from 1 through
+`2**256 - 1`; booleans and nonintegers are rejected.
+
+`receive_transaction(transaction) -> bool` replays the selected chain and
+pool, then accepts an authorized spend of available outputs. Duplicates,
+missing inputs, competing spends, and invalid transactions return `False`.
+
+`receive_block(block) -> bool` validates the candidate branch independently
+of pool preferences. Valid forks are stored; a strictly longer branch becomes
+active. Equal-length ties retain the first-seen tip. Invalid blocks, unknown
+parents, and duplicate deliveries return `False`.
+
+`mine_pending(miner_key, *, timestamp, max_attempts=100_000)` mines the ordered
+pool and a reward claiming the subsidy plus fees. An empty pool produces only
+a reward. It validates the result locally; broadcasting is separate.
+
+`synchronize(peer)` replays the peer's stored branches in parent-first order
+through local validation. Pending transactions are not copied.
+
+`_branch(tip)` follows stored parent hashes and returns a branch in forward
+order. `_state(chain)` derives its unspent-output mapping or returns `None`
+for invalid transaction bodies, commitments, or rewards.
+
+### Related functions
 
 The module-level `_apply(unspent, transaction)` verifies all inputs before
 mutating the supplied dictionary. Success consumes inputs, adds outputs, and
 returns the fee; failure leaves the dictionary unchanged and returns `None`.
 Zero is a valid fee. A block failure leaves the selected chain and pool unchanged.
+
+`broadcast_transaction(transaction, peers)` and `broadcast_block(block, peers)`
+call the corresponding receive method and return acceptance booleans in peer
+order. Delivery is explicit and in memory; there is no automatic relay, peer
+discovery, socket transport, or background synchronization.
+
+### Branch selection and synchronization
 
 Reorganization rebuilds the pool from disconnected payments and existing
 pending payments. It restores eligible transactions and dependencies and drops
@@ -237,11 +312,6 @@ assert broadcast_block(funding, (peer,)) == (True,)
 assert node.chain == peer.chain
 ```
 
-`broadcast_transaction(transaction, peers)` and `broadcast_block(block, peers)`
-call the corresponding receive method and return acceptance booleans in peer
-order. Delivery is explicit and in memory; there is no automatic relay, peer
-discovery, socket transport, or background synchronization.
-
 ## OutPoint: identify one spendable output
 
 `OutPoint` names the record creating an output and its position in that record.
@@ -249,10 +319,18 @@ discovery, socket transport, or background synchronization.
 Source:
 [src/bitcoin_whitepaper/transactions.py](../src/bitcoin_whitepaper/transactions.py).
 
-| Member | Type | Description |
+### Attributes
+
+| Attribute | Type | Description |
 | --- | --- | --- |
 | `record_id` | `str` | Lowercase SHA-256 ID of the creating coinbase or transaction. |
 | `output_index` | `int` | Nonnegative output position, defaulting to zero. |
+
+### Methods
+
+`OutPoint(record_id, output_index=0)` checks a lowercase SHA-256 identifier
+and a nonnegative integer index. Invalid fields raise `ValueError`; it does
+not look up the output or check whether it is spent.
 
 A coinbase has output zero. Transaction outputs are indexed from zero in tuple
 order, so identical output contents remain independently spendable. Booleans and
@@ -266,10 +344,18 @@ exists or remains unspent.
 Source:
 [src/bitcoin_whitepaper/transactions.py](../src/bitcoin_whitepaper/transactions.py).
 
-| Member | Type | Description |
+### Attributes
+
+| Attribute | Type | Description |
 | --- | --- | --- |
 | `previous_output` | `OutPoint` | Exact output to consume. |
 | `signature` | `bytes` | Owner's signature covering the input position and complete transaction payload. |
+
+### Methods
+
+`TransactionInput(previous_output, signature=b"")` requires an `OutPoint`
+and immutable signature bytes. Invalid field types raise `ValueError`.
+Signature validity is checked when verifying the containing transaction.
 
 `signature` defaults to unsigned `b""` while a transaction is assembled.
 Verification requires a valid signature from the referenced output's owner.
@@ -283,10 +369,18 @@ uses the same record type and a receiving key selected by the sender.
 Source:
 [src/bitcoin_whitepaper/transactions.py](../src/bitcoin_whitepaper/transactions.py).
 
-| Member | Type | Description |
+### Attributes
+
+| Attribute | Type | Description |
 | --- | --- | --- |
 | `owner_key` | `bytes` | Compressed public key authorized to spend the output. |
 | `amount` | `int` | Positive recipient value in example units. |
+
+### Methods
+
+`TransactionOutput(owner_key, amount)` requires immutable key bytes and a
+positive integer amount. Booleans, floats, and invalid field types raise
+`ValueError`. Signing and verification check the key encoding.
 
 Construction checks immutable key bytes and strict integer amounts. Signing and
 verification check key encoding. The containing transaction ID and output index
@@ -301,18 +395,29 @@ to recipients and explicit change. Inputs and outputs are ordered and immutable.
 Source:
 [src/bitcoin_whitepaper/transactions.py](../src/bitcoin_whitepaper/transactions.py).
 
-| Member | Type | Description |
+### Attributes
+
+| Attribute | Type | Description |
 | --- | --- | --- |
 | `inputs` | `tuple[TransactionInput, ...]` | Nonempty inputs with distinct output references. |
 | `outputs` | `tuple[TransactionOutput, ...]` | Nonempty recipients and explicit change outputs. |
 | `record_id` | `str` | Computed SHA-256 digest of the complete signed transaction. |
 
-- `_payload()` builds the purpose tag, ordered input references, and ordered
-  output keys and amounts, excluding signatures.
-- `signing_message(input_index)` encodes that payload and input index. Every
-  signature commits to all input references, outputs, their order, and its own
-  input position. The index must identify an input.
-- `record_id` additionally commits to every signature.
+### Methods
+
+`Transaction(inputs, outputs)` requires nonempty immutable tuples of the
+corresponding input and output records and rejects repeated input references.
+Invalid structure raises `ValueError`; authorization and value are checked
+during verification.
+
+`_payload()` builds the purpose tag, ordered input references, and ordered
+output keys and amounts, excluding signatures.
+
+`signing_message(input_index)` encodes that payload and input index. Every
+signature commits to all input references, outputs, their order, and its own
+input position. The index must identify an input.
+
+### Related functions
 
 `create_transaction(inputs, outputs, wallets, *, unspent)` requires explicit
 output references, outputs, one wallet per input, and an output view. For each
@@ -361,11 +466,22 @@ containing header's content commitment.
 
 Source: [src/bitcoin_whitepaper/merkle.py](../src/bitcoin_whitepaper/merkle.py).
 
-| Member | Type | Description |
+### Attributes
+
+| Attribute | Type | Description |
 | --- | --- | --- |
 | `leaf_index` | `int` | Zero-based record position in the original batch. |
 | `record_count` | `int` | Positive batch size, bound into the root and used to verify proof shape. |
 | `siblings` | `tuple[str, ...]` | Immutable sibling hashes from leaf toward root. |
+
+### Methods
+
+`MerkleProof(leaf_index, record_count, siblings)` requires an integer index
+within a positive batch size and an immutable tuple of lowercase SHA-256
+sibling hashes. Invalid fields raise `ValueError`. Proof verification checks
+the path length and reconstructed commitment.
+
+### Related functions
 
 `create_merkle_proof(record_ids, leaf_index)` builds a proof for a valid index
 in a nonempty immutable batch. `verify_merkle_proof(record_id, proof, *,
@@ -374,7 +490,7 @@ expected commitment. Mismatches return `False`. A singleton has no siblings.
 `merkle_root(record_ids)` computes the commitment used by mined headers.
 The exact tree encoding is in [README.md](../README.md#verify-payment-inclusion).
 
-### Payment inclusion and confirmations
+#### Payment inclusion and confirmations
 
 `payment_confirmations()` in
 [src/bitcoin_whitepaper/spv.py](../src/bitcoin_whitepaper/spv.py) combines a proof
