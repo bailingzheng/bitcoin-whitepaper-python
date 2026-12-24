@@ -5,9 +5,22 @@ A small educational implementation following
 Wallets manage multiple signing keys, transactions combine and split value, and
 local peers independently validate mined blocks and select a shared history.
 
-The code evolves as concepts are added. This checkout presents the current
-model. Earlier implementations are available through Git commits.
-For the current classes, see [docs/classes.md](docs/classes.md).
+For the classes and their relationships, see [docs/classes.md](docs/classes.md).
+
+## Capabilities
+
+- Wallets managing multiple in-memory key pairs, with fresh receiving and
+  change keys and explicit signing-key selection.
+- Signed transactions with multiple inputs, independently spendable outputs,
+  integer value conservation, explicit change, and transaction fees.
+- Bounded proof-of-work mining with linked headers and Merkle commitments.
+- Miner rewards validated against the fixed subsidy and collected fees.
+- Independent local nodes with pending transactions, ordered dependencies,
+  competing branches, reorganization, and recovery of eligible pending payments.
+- Explicit transaction and block broadcasts and peer synchronization through
+  local validation.
+- Compact Merkle inclusion proofs, header-chain verification, and payment
+  confirmation counting against a supplied trusted tip.
 
 ## Model boundaries
 
@@ -25,24 +38,6 @@ Merkle proofs demonstrate compact inclusion records; full nodes still retain
 complete blocks. Header verification requires a separately retained or trusted
 tip and does not select a network history. Attack-success calculations and
 cryptographic hardness analysis are excluded.
-
-## Learning order
-
-1. Introduction — project foundation.
-2. Transactions — ownership signatures.
-3. Timestamp Server — ordered record commitments and linked headers.
-4. Proof-of-Work — bounded mining at a fixed target.
-5. Network — local peers, forks, and synchronization.
-6. Incentive — issuance and fees.
-7. Reclaiming Disk Space — compact proofs, without full-node pruning.
-8. Simplified Payment Verification — headers and inclusion checks.
-9. Combining and Splitting Value — multiple inputs, outputs, and change.
-10. Privacy — fresh receiving and change keys within each wallet.
-11. Calculations — excluded; no attack-success or hardness analysis.
-12. Conclusion — planned integrated example.
-
-The implementation covers Sections 1–10. The roadmap is in
-[.task/bitcoin-whitepaper/plan.md](.task/bitcoin-whitepaper/plan.md).
 
 ## Run and test
 
@@ -170,15 +165,3 @@ Inclusion does not verify signatures, values, rewards, or whether an output
 remains unspent. Full nodes check those rules using complete block bodies.
 Fresh keys do not hide input links. Combining inputs can suggest common control,
 but that is a heuristic: different owners can jointly authorize a transaction.
-
-## Read an earlier implementation
-
-Find the relevant section commit and open it in a separate worktree:
-
-```sh
-git log --oneline --reverse
-git worktree add --detach ../bitcoin-section9 f8317c0
-```
-
-Follow the README in that checkout. A commit is already a complete snapshot;
-a tag is optional. The current checkout supports its current APIs and commands.
