@@ -1,8 +1,13 @@
 # Classes and how they interact
 
-This guide covers the eleven application classes and lightweight verification
-functions implemented in Sections 1–8.
+This guide covers the fifteen application classes and lightweight verification
+functions implemented in Sections 1–9.
 Read the Python examples in order; later examples reuse earlier variables.
+
+Class lifecycle notes identify the section that supersedes an earlier teaching
+model and link to its replacement. **Deprecated by Section X** means prefer the
+replacement for later examples. Earlier examples and compatibility support
+remain available; these documentation labels add no runtime warnings.
 
 The model has three parts: wallets authorize transfers, blocks retain hashes
 that identify their records, and nodes independently validate and select a
@@ -21,10 +26,31 @@ history. A block's **parent** is the block referenced by its parent hash.
 Peers are nodes that exchange messages; their roles are separate from the
 sender and recipient of a payment.
 
-Amounts are integer example units. A transfer spends one entire input record
-and creates one recipient record; the difference is its fee. Multiple inputs,
-multiple outputs, and change are planned for Section 9. A wallet holds a signing
-key; the node's selected history determines which records remain unspent.
+Amounts are integer example units. A `Transfer` spends one entire input record
+and creates one recipient record; the difference is its fee. Section 9's
+`Transaction` combines inputs and splits value into recipients and explicit
+change. A wallet holds a signing key; the node's selected history determines
+which outputs remain unspent.
+
+## Index
+
+- [Reading the types](#reading-the-types)
+- [Wallet](#wallet-authorize-a-transfer)
+- [OwnershipAnchor](#ownershipanchor-establish-the-initial-owner)
+- [Transfer](#transfer-send-a-coin-to-a-recipient)
+- [Coinbase](#coinbase-issue-a-blocks-miner-reward)
+- [TimestampHeader](#timestampheader-commit-to-order-and-batch-contents)
+- [TimestampBlock](#timestampblock-retain-the-header-and-its-record-ids)
+- [WorkHeader](#workheader-add-proof-of-work-to-the-timestamp-header)
+- [WorkBlock](#workblock-retain-a-mined-header-and-its-record-ids)
+- [NetworkBlock](#networkblock-carry-the-transfers-peers-need-to-validate)
+- [Node](#node-maintain-one-peers-view-of-ownership-and-history)
+- [OutPoint](#outpoint-identify-one-spendable-output)
+- [TransactionInput](#transactioninput-authorize-spending-an-output)
+- [TransactionOutput](#transactionoutput-assign-value-to-a-recipient)
+- [Transaction](#transaction-combine-inputs-and-split-outputs)
+- [MerkleProof](#merkleproof-retain-one-records-inclusion-path)
+- [Simplified payment verification](#simplified-payment-verification-connect-a-proof-to-a-header-history)
 
 ## Reading the types
 
@@ -71,6 +97,10 @@ the wallet. Keys are not saved to disk by this implementation.
 
 ## OwnershipAnchor: establish the initial owner
 
+**Status: optional fixture since Section 6.** Issuance examples use validated
+[Coinbase](#coinbase-issue-a-blocks-miner-reward) rewards. Anchors remain supported
+as trusted initial ownership for tests and earlier examples.
+
 Every transfer references an ownership record being spent. `OwnershipAnchor`
 supplies the starting point: who owns an example coin before its first transfer.
 
@@ -104,6 +134,11 @@ prove valid coin creation. Nodes can instead start without anchors and obtain
 spendable records through validated coinbase rewards, introduced in Section 6.
 
 ## Transfer: send a coin to a recipient
+
+**Deprecated by Section 9 for new payments.** Use
+[Transaction](#transaction-combine-inputs-and-split-outputs) for multiple inputs,
+recipients, and explicit change. Nodes continue accepting `Transfer` records
+alongside transactions, and earlier section examples retain this simpler model.
 
 The **sender** currently controls the coin and signs the transfer. The
 **recipient** receives control of the coin. For Alice sending a coin to Bob,
@@ -228,6 +263,13 @@ hashes differ from earlier sections' original encoding.
 
 ## TimestampBlock: retain the header and its record IDs
 
+**Deprecated by Section 4 for standalone block histories.** Use
+[WorkBlock](#workblock-retain-a-mined-header-and-its-record-ids) to include proof
+of work. `TimestampBlock` remains in the Section 3 example and serves as a
+construction and validation helper for mined blocks. Its
+[TimestampHeader](#timestampheader-commit-to-order-and-batch-contents) remains
+part of every work header.
+
 `TimestampBlock` pairs a timestamp header with the IDs of records in its batch.
 The header commits to those IDs; the block retains them for verification.
 
@@ -283,6 +325,10 @@ target. A structurally valid `WorkHeader` can still fail this verification.
 
 ## WorkBlock: retain a mined header and its record IDs
 
+**Status: active.** Section 5's
+[NetworkBlock](#networkblock-carry-the-transfers-peers-need-to-validate) contains
+a `WorkBlock` and adds the bodies peers need to validate payments and rewards.
+
 `WorkBlock` is the mined counterpart of `TimestampBlock`. Its header carries
 the work fields, while its body retains the ordered record IDs.
 
@@ -322,7 +368,7 @@ Source: [src/bitcoin_whitepaper/network.py](../src/bitcoin_whitepaper/network.py
 | Member | Type | Description |
 | --- | --- | --- |
 | `work` | `WorkBlock` | Mined header and committed record IDs. |
-| `transfers` | `tuple[Transfer, ...]` | Signed transfer bodies in order. |
+| `transfers` | `tuple[Spend, ...]` | Ordered signed spend bodies. |
 | `coinbase` | `Coinbase` | The block's single miner reward. |
 | `block_hash` | `str` | Computed property returning `work.block_hash`. |
 
@@ -351,10 +397,10 @@ Source: [src/bitcoin_whitepaper/network.py](../src/bitcoin_whitepaper/network.py
 
 | Internal member | Type | Description |
 | --- | --- | --- |
-| `_anchors` | `dict[str, OwnershipAnchor]` | Trusted initial records by ID. |
+| `_anchors` | `dict[OutPoint, OwnershipAnchor]` | Trusted initial outputs. |
 | `_blocks` | `dict[str, NetworkBlock]` | All accepted blocks by hash. |
 | `_chain` | `tuple[NetworkBlock, ...]` | One selected branch in order. |
-| `_pool` | `tuple[Transfer, ...]` | Ordered pending transfers. |
+| `_pool` | `tuple[Spend, ...]` | Ordered pending spends. |
 | `_target` | `int` | Required fixed work target. |
 
 | Public property | Type | Description |
@@ -362,10 +408,11 @@ Source: [src/bitcoin_whitepaper/network.py](../src/bitcoin_whitepaper/network.py
 | `target` | `int` | Required fixed work target. |
 | `chain` | `tuple[NetworkBlock, ...]` | Selected branch, parent first. |
 | `tip` | `str` | Selected tip hash or `ZERO_HASH`. |
-| `mempool` | `tuple[Transfer, ...]` | Ordered pending transfers. |
+| `mempool` | `tuple[Spend, ...]` | Ordered pending spends. |
 
-`_anchors` maps record IDs to trusted initial ownership records and can be empty.
+`_anchors` maps output references to trusted initial records and can be empty.
 `_blocks` maps block hashes to accepted blocks.
+`Spend` is the union `Transfer | Transaction`.
 
 `_chain` is one complete selected branch. `_blocks` also retains competing
 branches, connected by their parent hashes:
@@ -384,8 +431,8 @@ _blocks retains: A, B, C, D, E, F
 - `Node(anchors, target=DEMO_TARGET)` accepts an
   `Iterable[OwnershipAnchor]`, checks unique coin references and valid public
   keys, and configures a fixed work target.
-- `receive_transfer(transfer: Transfer) -> bool` replays the selected chain
-  and pending pool, then accepts a new authorized unspent-record transfer.
+- `receive_transfer(transfer: Spend) -> bool` replays the selected chain
+  and pending pool, then accepts an authorized spend of available outputs.
   Duplicates and competing pending spends return `False`.
 - `receive_block(block: NetworkBlock) -> bool` validates the candidate branch
   independently of pool preferences. It stores a new valid block and selects
@@ -402,15 +449,15 @@ _blocks retains: A, B, C, D, E, F
 - `_branch(tip: str) -> tuple[NetworkBlock, ...]` follows stored parent links
   backward, then returns the blocks in parent-first order.
 - `_state(chain: tuple[NetworkBlock, ...])` returns
-  `dict[str, OwnershipRecord] | None`. The dictionary maps unspent record IDs to
-  their ownership records; `None` signals invalid contents, transfers, or
+  `dict[OutPoint, UnspentOutput] | None`. The dictionary maps output references
+  to their unspent records; `None` signals invalid contents, transfers, or
   rewards. For each block, it applies transfers, sums their fees, validates the
   reward, and only then adds the coinbase to the unspent state. It rebuilds
   this state from anchors and the branch and tracks all issued coinbase IDs.
 
-The module-level `_apply()` helper takes a `dict[str, OwnershipRecord]` and a
-`Transfer`, returning `int | None`. On success it removes the record being spent,
-adds the recipient's record, and returns the fee, which can be zero. On rejection
+The module-level `_apply()` helper takes a `dict[OutPoint, UnspentOutput]` and a
+`Spend`, returning `int | None`. On success it removes all outputs being spent,
+adds each recipient output, and returns the fee, which can be zero. On rejection
 it leaves the dictionary unchanged and returns `None`. Callers use `is None` to
 distinguish rejection from a successful transfer with zero fee.
 
@@ -475,8 +522,153 @@ assert reward_peer.chain == other_peer.chain
 ```
 
 Alice spends the entire 50-unit reward: Bob receives 48 units and Carol's miner
-reward is 52 units. Alice gets no change record. Splitting an amount between a
-recipient and the sender's change remains a Section 9 feature.
+reward is 52 units. Alice gets no change record. Section 9's transaction records
+allow an explicit change output, as shown below.
+
+## OutPoint: identify one spendable output
+
+`OutPoint` identifies an output by its record ID and position within that
+record. An anchor, transfer, or coinbase has one output at index zero. Each new
+transaction creates outputs addressed by its signed `record_id` and their
+zero-based indexes. Even two identical outputs are independently spendable.
+
+Source:
+[src/bitcoin_whitepaper/transactions.py](../src/bitcoin_whitepaper/transactions.py).
+
+| Member | Type | Description |
+| --- | --- | --- |
+| `record_id` | `str` | ID of the record that created the output. |
+| `output_index` | `int` | Zero-based output position; defaults to zero. |
+
+The constructor requires a lowercase SHA-256 ID and a nonnegative integer index.
+Booleans and floats are rejected. Construction does not check that the referenced
+output exists or remains unspent; verification uses the node's output view.
+
+## TransactionInput: authorize spending an output
+
+`TransactionInput` pairs an output reference with its owner's signature.
+Different inputs in one transaction may have different owners.
+
+Source:
+[src/bitcoin_whitepaper/transactions.py](../src/bitcoin_whitepaper/transactions.py).
+
+| Member | Type | Description |
+| --- | --- | --- |
+| `previous_output` | `OutPoint` | Reference to the output being spent. |
+| `signature` | `bytes` | Owner's signature; defaults to unsigned `b""`. |
+
+The constructor requires an `OutPoint` and immutable signature bytes. An empty
+signature allows an unsigned transaction to be assembled before signing;
+verification requires a valid signature from the referenced output's owner.
+
+## TransactionOutput: assign value to a recipient
+
+`TransactionOutput` assigns an amount to an owner. A change output uses the
+same record type, with a receiving key chosen by the sender.
+
+Source:
+[src/bitcoin_whitepaper/transactions.py](../src/bitcoin_whitepaper/transactions.py).
+
+| Member | Type | Description |
+| --- | --- | --- |
+| `owner_key` | `bytes` | Recipient's public key. |
+| `amount` | `int` | Positive amount received by the recipient. |
+
+The constructor requires immutable key bytes and a positive integer amount;
+booleans and floats are rejected. Signing helpers and verification check the
+public-key encoding. The containing transaction supplies this output's identity
+through its record ID and output index.
+
+`UnspentOutput` is the union `OwnershipRecord | TransactionOutput`. Nodes use
+this type for the values in their unspent-output view.
+
+## Transaction: combine inputs and split outputs
+
+`Transaction` spends named outputs and creates recipients and explicit change.
+Like the other records, it and its input and output records are immutable.
+
+Source:
+[src/bitcoin_whitepaper/transactions.py](../src/bitcoin_whitepaper/transactions.py).
+
+| Member | Type | Description |
+| --- | --- | --- |
+| `inputs` | `tuple[TransactionInput, ...]` | Ordered inputs to spend. |
+| `outputs` | `tuple[TransactionOutput, ...]` | Ordered outputs to create. |
+| `record_id` | `str` | Computed hash of the complete signed transaction. |
+
+The constructor requires nonempty immutable tuples of the appropriate record
+types and distinct input references. Construction checks structure; verification
+checks receiving keys, input ownership, and available value.
+
+- `_payload() -> dict[str, object]` builds the purpose tag, ordered input
+  references, and ordered recipient keys and amounts, excluding signatures.
+- `signing_message(input_index: int) -> bytes` encodes that payload and the
+  input index consistently for signing. The index must identify an input.
+- `record_id` hashes the complete signed record, including every signature.
+
+`create_transaction(inputs, outputs, wallets)` accepts immutable tuples of
+references, explicit outputs, and one signing wallet per input. Each wallet
+signs `Transaction.signing_message(input_index)`, committing to every ordered
+input reference, every ordered output, and that input's index. Signatures are
+excluded from signing messages and included in `record_id`. The helper cannot
+check ownership or balances without the referenced outputs.
+
+`verify_transaction(transaction, unspent)` checks signatures against a trusted
+`Mapping[OutPoint, UnspentOutput]`, validates receiving keys, and rejects total
+output value greater than total input value. It returns a boolean and leaves
+the mapping unchanged. Node application validates the whole transaction before
+consuming any input and returns the difference as its fee.
+
+Change is an ordinary output explicitly chosen by the caller. Omitting change
+increases the fee. The helper does not select coins or manage balances.
+
+```python
+from bitcoin_whitepaper.transactions import (
+    OutPoint, TransactionOutput, create_transaction, verify_transaction,
+)
+
+combining_peer, checking_peer = Node(()), Node(())
+reward1 = combining_peer.mine_pending(alice.public_key, timestamp=1_700_000_000)
+reward2 = combining_peer.mine_pending(alice.public_key, timestamp=1_700_000_060)
+checking_peer.synchronize(combining_peer)
+references = (OutPoint(reward1.coinbase.record_id), OutPoint(reward2.coinbase.record_id))
+combined = create_transaction(
+    references,
+    (TransactionOutput(bob.public_key, 70),
+     TransactionOutput(alice.public_key, 28)),
+    (alice, alice),
+)
+assert verify_transaction(combined, {
+    references[0]: reward1.coinbase, references[1]: reward2.coinbase,
+})
+combining_peers = (combining_peer, checking_peer)
+assert broadcast_transfer(combined, combining_peers) == (True, True)
+combined_block = combining_peer.mine_pending(carol.public_key, timestamp=1_700_000_120)
+assert combined_block.coinbase.amount == BLOCK_SUBSIDY + 2
+assert broadcast_block(combined_block, (checking_peer,)) == (True,)
+
+change_spend = create_transaction(
+    (OutPoint(combined.record_id, 1),),
+    (TransactionOutput(carol.public_key, 27),), (alice,),
+)
+assert broadcast_transfer(change_spend, combining_peers) == (True, True)
+bob_spend = create_transaction(
+    (OutPoint(combined.record_id, 0),),
+    (TransactionOutput(carol.public_key, 69),), (bob,),
+)
+assert broadcast_transfer(bob_spend, combining_peers) == (True, True)
+```
+
+Both pending spends coexist because they consume different outputs. Legacy
+transfers implicitly reference index zero and share the same spent-output view;
+they cannot spend an output already consumed by a new transaction, or vice versa.
+The legacy `create_transfer()` helper still accepts only ownership records.
+Its existing serialization and the earlier examples remain unchanged.
+
+Blocks retain one ID per transaction in their Merkle trees. Node branch replay,
+fee collection, synchronization, and pool recovery use the same validation for
+both spend forms. Inclusion proofs still describe a complete transaction, not an
+individual output or its unspent status.
 
 ## MerkleProof: retain one record's inclusion path
 

@@ -1,25 +1,28 @@
-"""Sections 5–6: local peers, branch selection, and validated miner rewards."""
+"""Local peers, branch selection, rewards, and independently spendable outputs."""
 
 from collections.abc import Iterable
 from dataclasses import dataclass
 
-from .crypto import is_valid_public_key
+from .crypto import is_valid_public_key, verify
 from .pow import DEMO_TARGET, MAX_TARGET, WorkBlock, mine_block, verify_mined_chain
 from .timestamps import ZERO_HASH
 from .transactions import (
     BLOCK_SUBSIDY,
     Coinbase,
     OwnershipAnchor,
-    OwnershipRecord,
+    OutPoint,
+    Spend,
+    Transaction,
     Transfer,
-    verify_transfer,
+    UnspentOutput,
+    verify_transaction,
 )
 
 
 @dataclass(frozen=True)
 class NetworkBlock:
     work: WorkBlock
-    transfers: tuple[Transfer, ...]
+    transfers: tuple[Spend, ...]
     coinbase: Coinbase
 
     def __post_init__(self) -> None:
@@ -28,9 +31,9 @@ class NetworkBlock:
         if not isinstance(self.coinbase, Coinbase):
             raise ValueError("coinbase must be a Coinbase")
         if not isinstance(self.transfers, tuple) or not all(
-            isinstance(transfer, Transfer) for transfer in self.transfers
+            isinstance(transfer, (Transfer, Transaction)) for transfer in self.transfers
         ):
-            raise ValueError("transfers must be an immutable tuple of Transfer records")
+            raise ValueError("transfers must be an immutable tuple of spend records")
 
     @property
     def block_hash(self) -> str:
@@ -38,14 +41,31 @@ class NetworkBlock:
 
 
 def _apply(
-    unspent: dict[str, OwnershipRecord], transfer: Transfer
+    unspent: dict[OutPoint, UnspentOutput], transfer: Spend
 ) -> int | None:
     """Apply an authorized spend and return its fee, or None on rejection."""
-    previous = unspent.get(transfer.previous_id)
-    if previous is None or not verify_transfer(previous, transfer):
+    if isinstance(transfer, Transaction):
+        if not verify_transaction(transfer, unspent):
+            return None
+        fee = sum(unspent[item.previous_output].amount for item in transfer.inputs)
+        fee -= sum(output.amount for output in transfer.outputs)
+        record_id = transfer.record_id
+        for item in transfer.inputs:
+            del unspent[item.previous_output]
+        for index, output in enumerate(transfer.outputs):
+            unspent[OutPoint(record_id, index)] = output
+        return fee
+    reference = OutPoint(transfer.previous_id)
+    previous = unspent.get(reference)
+    if (
+        previous is None
+        or transfer.amount > previous.amount
+        or not is_valid_public_key(transfer.owner_key)
+        or not verify(previous.owner_key, transfer.signature, transfer.signing_message())
+    ):
         return None
-    del unspent[transfer.previous_id]
-    unspent[transfer.record_id] = transfer
+    del unspent[reference]
+    unspent[OutPoint(transfer.record_id)] = transfer
     return previous.amount - transfer.amount
 
 
@@ -61,7 +81,7 @@ class Node:
     ) -> None:
         if type(target) is not int or not 1 <= target <= MAX_TARGET:
             raise ValueError("target must be an integer from 1 through 2**256 - 1")
-        self._anchors: dict[str, OwnershipAnchor] = {}
+        self._anchors: dict[OutPoint, OwnershipAnchor] = {}
         references: set[str] = set()
         for anchor in anchors:
             if not isinstance(anchor, OwnershipAnchor) or not is_valid_public_key(
@@ -71,11 +91,11 @@ class Node:
             if anchor.coin_reference in references:
                 raise ValueError("anchor coin references must be unique")
             references.add(anchor.coin_reference)
-            self._anchors[anchor.record_id] = anchor
+            self._anchors[OutPoint(anchor.record_id)] = anchor
         self._target = target
         self._blocks: dict[str, NetworkBlock] = {}
         self._chain: tuple[NetworkBlock, ...] = ()
-        self._pool: tuple[Transfer, ...] = ()
+        self._pool: tuple[Spend, ...] = ()
 
     @property
     def target(self) -> int:
@@ -90,7 +110,7 @@ class Node:
         return self._chain[-1].block_hash if self._chain else ZERO_HASH
 
     @property
-    def mempool(self) -> tuple[Transfer, ...]:
+    def mempool(self) -> tuple[Spend, ...]:
         return self._pool
 
     def _branch(self, tip: str) -> tuple[NetworkBlock, ...]:
@@ -103,8 +123,8 @@ class Node:
 
     def _state(
         self, chain: tuple[NetworkBlock, ...]
-    ) -> dict[str, OwnershipRecord] | None:
-        unspent: dict[str, OwnershipRecord] = dict(self._anchors)
+    ) -> dict[OutPoint, UnspentOutput] | None:
+        unspent: dict[OutPoint, UnspentOutput] = dict(self._anchors)
         issued: set[str] = set()
         previous_hash = ZERO_HASH
         for height, block in enumerate(chain, start=1):
@@ -131,13 +151,13 @@ class Node:
             issued.add(coinbase.record_id)
             # Rewards enter the state after this block's transfers, so they
             # become spendable in later blocks without a maturity delay.
-            unspent[coinbase.record_id] = coinbase
+            unspent[OutPoint(coinbase.record_id)] = coinbase
             previous_hash = block.block_hash
         return unspent
 
-    def receive_transfer(self, transfer: Transfer) -> bool:
+    def receive_transfer(self, transfer: Spend) -> bool:
         """Accept a new authorized spend after the active chain and pool."""
-        if not isinstance(transfer, Transfer):
+        if not isinstance(transfer, (Transfer, Transaction)):
             return False
         unspent = self._state(self._chain)
         assert unspent is not None
@@ -174,10 +194,10 @@ class Node:
             candidates.extend(self._pool)
             confirmed = {t.record_id for item in branch for t in item.transfers}
             remaining = {t.record_id: t for t in candidates if t.record_id not in confirmed}
-            pool: list[Transfer] = []
+            pool: list[Spend] = []
             # A recovered parent may follow its child in the candidate list.
             while remaining:
-                accepted: list[Transfer] = []
+                accepted: list[Spend] = []
                 for transfer in remaining.values():
                     if _apply(unspent, transfer) is not None:
                         accepted.append(transfer)
@@ -225,7 +245,7 @@ class Node:
             self.receive_block(block)
 
 
-def broadcast_transfer(transfer: Transfer, peers: Iterable[Node]) -> tuple[bool, ...]:
+def broadcast_transfer(transfer: Spend, peers: Iterable[Node]) -> tuple[bool, ...]:
     return tuple(peer.receive_transfer(transfer) for peer in peers)
 
 

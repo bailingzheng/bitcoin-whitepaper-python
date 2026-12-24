@@ -12,7 +12,7 @@ SECTIONS = (
     ("Incentive", "implemented: issuance and transaction fees"),
     ("Reclaiming Disk Space", "implemented: compact proofs only; no full-node pruning"),
     ("Simplified Payment Verification", "implemented: headers and payment inclusion"),
-    ("Combining and Splitting Value", "planned"),
+    ("Combining and Splitting Value", "implemented: multiple inputs, outputs, and change"),
     ("Privacy", "planned"),
     ("Calculations", "excluded: attack-success calculations and hardness analysis"),
     ("Conclusion", "planned"),
@@ -229,6 +229,48 @@ def demonstrate_simplified_payment_verification() -> None:
     print("Inclusion does not check signatures, amounts, rewards, or unspent status.")
 
 
+def demonstrate_combining_splitting() -> None:
+    from .crypto import Wallet
+    from .network import Node, broadcast_block, broadcast_transfer
+    from .transactions import OutPoint, TransactionOutput, create_transaction
+
+    alice, bob, carol = Wallet(), Wallet(), Wallet()
+    mining_peer, validating_peer = Node(()), Node(())
+    peers = (mining_peer, validating_peer)
+    first = mining_peer.mine_pending(alice.public_key, timestamp=1_700_000_000)
+    broadcast_block(first, (validating_peer,))
+    second = mining_peer.mine_pending(alice.public_key, timestamp=1_700_000_060)
+    broadcast_block(second, (validating_peer,))
+    payment = create_transaction(
+        (OutPoint(first.coinbase.record_id), OutPoint(second.coinbase.record_id)),
+        (TransactionOutput(bob.public_key, 70), TransactionOutput(alice.public_key, 28)),
+        (alice, alice),
+    )
+    accepted = broadcast_transfer(payment, peers)
+    confirmed = mining_peer.mine_pending(carol.public_key, timestamp=1_700_000_120)
+    broadcast_block(confirmed, (validating_peer,))
+
+    print("Section 9: Combining and Splitting Value")
+    print("Two inputs: 50 + 50 = 100 example units")
+    print("Outputs: Bob receives 70; Alice receives 28 change; fee: 2")
+    print(f"Payment: {payment.record_id}")
+    print(f"Payment accepted by both peers: {all(accepted)}")
+    print(f"Miner reward including fee: {confirmed.coinbase.amount}")
+    for index, (owner, amount) in enumerate(((bob, 70), (alice, 28))):
+        spend = create_transaction(
+            (OutPoint(payment.record_id, index),),
+            (TransactionOutput(carol.public_key, amount - 1),), (owner,),
+        )
+        results = broadcast_transfer(spend, peers)
+        print(f"Output {index} independently spent: {all(results)}; fee: 1")
+        print(f"Spend of output {index}: {spend.record_id}")
+    following = mining_peer.mine_pending(carol.public_key, timestamp=1_700_000_180)
+    broadcast_block(following, (validating_peer,))
+    print(f"Next miner reward including both fees: {following.coinbase.amount}")
+    print(f"Peers agree on history: {mining_peer.chain == validating_peer.chain}")
+    print("Change is explicit; unallocated input value becomes the fee.")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(
         description=(
@@ -238,7 +280,7 @@ def main() -> None:
         )
     )
     parser.add_argument(
-        "--section", type=int, choices=(2, 3, 4, 5, 6, 7, 8),
+        "--section", type=int, choices=(2, 3, 4, 5, 6, 7, 8, 9),
         help="run an implemented section demo",
     )
     arguments = parser.parse_args()
@@ -262,6 +304,9 @@ def main() -> None:
         return
     if arguments.section == 8:
         demonstrate_simplified_payment_verification()
+        return
+    if arguments.section == 9:
+        demonstrate_combining_splitting()
         return
     print("Bitcoin whitepaper in Python")
     print("Learn how signatures, shared history, and independent validation fit together.")

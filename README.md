@@ -10,6 +10,7 @@ Section 4 adds bounded local mining; Section 5 connects local peers.
 Section 6 adds integer amounts, transaction fees, and miner rewards.
 Section 7 adds Merkle commitments and compact inclusion proofs.
 Section 8 checks header histories and counts payment confirmations.
+Section 9 combines inputs and splits payments into recipients and change.
 
 For a class-by-class explanation, see [docs/classes.md](docs/classes.md).
 
@@ -61,9 +62,10 @@ assert verify_chain(anchor, (first, second))
 The anchor explicitly supplies initial ownership; it does not validate issuance.
 Its default amount is 100 example integer units. Since Section 6, every transfer
 also has a positive amount: the recipient receives the entire input amount
-minus an optional fee, defaulting to zero. There is one input and one recipient;
-multiple inputs, outputs, and change remain in Section 9. Amounts are example
-units, not BTC. Booleans, floats, and nonpositive amounts are rejected.
+minus an optional fee, defaulting to zero. `Transfer` has one input and one
+recipient; Section 9's `Transaction` adds multiple inputs, outputs, and change.
+Amounts are example units, not BTC. Booleans, floats, and nonpositive amounts
+are rejected.
 Each immutable transfer commits to the record being spent, the recipient's
 public key, and the recipient amount using a purpose-tagged canonical JSON
 signing message. Its identifier hashes the complete signed record. Public keys
@@ -268,8 +270,8 @@ assert issuing_peer.chain == validating_peer.chain
 `create_transfer()` takes a nonnegative integer `fee` smaller than the input
 amount. Fees are derived during validation as the input amount minus recipient
 amount; they are not a separate trusted field. The helper spends the whole input
-to one recipient. Sending only part of an input and returning change to the
-sender is not implemented yet.
+to one recipient. Section 9's `create_transaction()` supports sending part of
+an input and returning an explicit change output to the sender.
 
 `Coinbase` is an immutable record with `height`, `previous_hash`, `owner_key`,
 `amount`, and a computed `record_id`. Its amount is nonnegative. Each
@@ -403,6 +405,85 @@ branch selection. These APIs do not check signatures, amounts, reward rules,
 or whether an included record remains unspent. Full nodes continue validating
 complete blocks. The model keeps its custom serialization and fixed target.
 
+## Section 9: combining and splitting value
+
+Run the local demonstration:
+
+```sh
+.venv/bin/python -m bitcoin_whitepaper --section 9
+.venv/bin/bitcoin-whitepaper --section 9
+```
+
+Alice combines two 50-unit rewards, pays Bob 70 units, and returns 28 units to
+herself as change. The remaining 2 units are the fee. Bob and Alice then spend
+their outputs independently. Two peers validate the payments and miner rewards.
+
+The same operations are available from Python:
+
+```python
+from bitcoin_whitepaper.crypto import Wallet
+from bitcoin_whitepaper.network import Node, broadcast_block, broadcast_transfer
+from bitcoin_whitepaper.transactions import OutPoint, TransactionOutput, create_transaction
+
+alice, bob, miner = Wallet(), Wallet(), Wallet()
+node, peer = Node(()), Node(())
+first = node.mine_pending(alice.public_key, timestamp=1_700_000_000)
+second = node.mine_pending(alice.public_key, timestamp=1_700_000_060)
+peer.synchronize(node)
+payment = create_transaction(
+    (OutPoint(first.coinbase.record_id), OutPoint(second.coinbase.record_id)),
+    (TransactionOutput(bob.public_key, 70),
+     TransactionOutput(alice.public_key, 28)),
+    (alice, alice),
+)
+assert broadcast_transfer(payment, (node, peer)) == (True, True)
+confirmed = node.mine_pending(miner.public_key, timestamp=1_700_000_120)
+assert confirmed.coinbase.amount == 52  # Subsidy 50 plus fee 2.
+assert broadcast_block(confirmed, (peer,)) == (True,)
+change_spend = create_transaction(
+    (OutPoint(payment.record_id, 1),),
+    (TransactionOutput(miner.public_key, 27),), (alice,),
+)
+assert broadcast_transfer(change_spend, (node, peer)) == (True, True)
+```
+
+`OutPoint(record_id, output_index=0)` identifies a particular output. Existing
+anchors, transfers, and coinbase rewards each occupy index zero. A `Transaction`
+has nonempty immutable tuples of `TransactionInput` and `TransactionOutput`
+records. Outputs contain an owner key and a positive integer amount. Identical
+outputs remain distinct through their indexes. Booleans, noninteger amounts or
+indexes, duplicate inputs, and malformed containers are rejected.
+
+`create_transaction(inputs, outputs, wallets)` accepts tuples of output
+references, explicit outputs, and one signing wallet per input, in the same
+order. Different inputs may have different owners. Change is an ordinary output
+chosen by the caller; no change or fee is computed by the signing helper. Any
+unallocated input value becomes the fee. The helper checks receiving keys and
+record structure; ownership and available value require a trusted unspent view
+and are checked during verification.
+
+`verify_transaction(transaction, unspent)` accepts a mapping from `OutPoint` to
+an existing ownership record or `TransactionOutput`. It returns `False` for
+missing references, invalid authorization, invalid receiving keys, or total
+output value exceeding input value. It leaves the mapping unchanged. Each
+signature commits to all ordered input references, all ordered outputs, and its
+input index using purpose-tagged canonical JSON. The transaction ID also commits
+to every signature. This custom format is independent of Bitcoin's wire format.
+
+Nodes share one unspent-output view for both `Transfer` and `Transaction`.
+`receive_transfer`, `broadcast_transfer`, `mempool`, and `NetworkBlock.transfers`
+accept both forms. A legacy transfer implicitly spends output zero; its existing
+helper still takes an ownership record. New transactions can consume legacy
+records and arbitrary indexed outputs. Neither form can reuse an input already
+spent by the other. Legacy signatures and record IDs keep their existing format.
+
+Nodes validate every input before applying a transaction, collect the difference
+as the miner fee, and make each output independently spendable. They replay these
+rules for pending dependencies, candidate blocks, synchronization, and pool
+recovery after a fork. A block includes one Merkle leaf per transaction, so the
+existing inclusion and confirmation APIs work with its `record_id` unchanged.
+There is no automatic coin selection or wallet balance management.
+
 ## Learning order
 
 1. Introduction — project foundation and section map.
@@ -418,7 +499,7 @@ complete blocks. The model keeps its custom serialization and fixed target.
 11. Calculations — excluded; no attack-success calculations or hardness analysis.
 12. Conclusion — an integrated local payment demonstration.
 
-Sections 1 through 8 are implemented. All other included sections are planned.
+Sections 1 through 9 are implemented. All other included sections are planned.
 
 ## Model boundaries
 
