@@ -24,10 +24,14 @@ explicit delivery for reproducible network examples. Use integer currency units,
 canonical JSON, SHA-256 from hashlib, and secp256k1 signatures from cryptography.
 Cryptographic primitives are library operations, never custom mathematics.
 
-Introduce each component when its section needs it. Section 2 starts with signed
-ownership transfers; extend that representation for issuance in section 6 and
-multiple inputs and outputs in section 9. Do not build later sections into the
-first implementation step.
+Introduce each component when its section needs it, evolving one current design.
+Replace superseded representations and APIs as the model grows. Earlier section
+implementations live in Git commits; current code, demos, tests, and class guides
+need not preserve their interfaces. Do not build future sections in advance.
+
+The current-API simplification is defined in
+[.task/bitcoin-whitepaper/plans/2026-12-24-004.md](plans/2026-12-24-004.md).
+It replaces the earlier proposal to retain and document compatibility APIs.
 
 This is a teaching model with its own encoding, fixed easy work target, immediate
 coinbase spending, fixed subsidy, and an in-process network. It does not implement
@@ -59,8 +63,8 @@ are excluded. The CLI and learning map must show both limitations explicitly.
 
 Use standard-library unittest for behavioral tests. Exercise transaction
 authorization, atomic validation, fees, forks, reorganization, synchronization,
-Merkle proof shape, and header validation. Run every implemented section through
-the CLI, then build/install the package and check its console entry point.
+Merkle proof shape, and header validation. Run the current demonstration through
+both CLI entry points, then build/install and check it outside the checkout.
 Add checks alongside the section that introduces the relevant behavior; avoid
 tests that merely repeat declarations or implementation details.
 
@@ -85,3 +89,6 @@ tests that merely repeat declarations or implementation details.
 | [.task/bitcoin-whitepaper/plans/2026-12-22-001.md](plans/2026-12-22-001.md) | Section 7: Merkle commitments and compact inclusion records |
 | [.task/bitcoin-whitepaper/plans/2026-12-22-002.md](plans/2026-12-22-002.md) | Section 8: header-chain verification and payment inclusion with confirmation counts |
 | [.task/bitcoin-whitepaper/plans/2026-12-24-001.md](plans/2026-12-24-001.md) | Section 9: multiple inputs, independently spendable outputs, explicit change, and node validation |
+| [.task/bitcoin-whitepaper/plans/2026-12-24-002.md](plans/2026-12-24-002.md) | Section 10: wallets managing multiple keys, fresh receiving and change keys, and public transaction links |
+| [.task/bitcoin-whitepaper/plans/2026-12-24-003.md](plans/2026-12-24-003.md) | Earlier compatibility-documentation proposal, replaced by session 2026-12-24-004 |
+| [.task/bitcoin-whitepaper/plans/2026-12-24-004.md](plans/2026-12-24-004.md) | Simplify current APIs, remove legacy representations and defaults, and document only the current design |

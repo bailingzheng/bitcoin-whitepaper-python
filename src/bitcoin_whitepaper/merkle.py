@@ -1,4 +1,4 @@
-"""Section 7: ordered Merkle commitments and compact inclusion proofs."""
+"""ordered Merkle commitments and compact inclusion proofs."""
 
 import hashlib
 import re

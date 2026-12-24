@@ -1,4 +1,4 @@
-"""Library-backed secp256k1 ownership signatures for Section 2."""
+"""Library-backed ownership signatures and in-memory wallet keys."""
 
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives import hashes, serialization
@@ -6,20 +6,26 @@ from cryptography.hazmat.primitives.asymmetric import ec
 
 
 class Wallet:
-    """One ephemeral signing key; only the compressed public key is exported."""
+    """One participant's in-memory key pairs, indexed by compressed public key."""
 
     def __init__(self) -> None:
-        self._key = ec.generate_private_key(ec.SECP256K1())
+        self._keys: dict[bytes, ec.EllipticCurvePrivateKey] = {}
 
-    @property
-    def public_key(self) -> bytes:
-        return self._key.public_key().public_bytes(
+    def new_receiving_key(self) -> bytes:
+        """Retain a fresh key pair and return its public key for receiving or change."""
+        key = ec.generate_private_key(ec.SECP256K1())
+        public_key = key.public_key().public_bytes(
             serialization.Encoding.X962,
             serialization.PublicFormat.CompressedPoint,
         )
+        self._keys[public_key] = key
+        return public_key
 
-    def sign(self, message: bytes) -> bytes:
-        return self._key.sign(message, ec.ECDSA(hashes.SHA256()))
+    def sign(self, message: bytes, *, public_key: bytes) -> bytes:
+        """Sign with the retained key identified by public_key; reject unknown keys."""
+        if not isinstance(public_key, bytes) or public_key not in self._keys:
+            raise ValueError("wallet does not control the requested public key")
+        return self._keys[public_key].sign(message, ec.ECDSA(hashes.SHA256()))
 
 
 def _load_public_key(public_key: bytes) -> ec.EllipticCurvePublicKey:

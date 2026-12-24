@@ -15,7 +15,7 @@ from bitcoin_whitepaper.pow import (
     verify_mined_chain,
     verify_work,
 )
-from bitcoin_whitepaper.timestamps import ZERO_HASH, create_timestamp_block
+from bitcoin_whitepaper.timestamps import ZERO_HASH
 
 
 class ProofOfWorkTests(unittest.TestCase):
@@ -55,7 +55,7 @@ class ProofOfWorkTests(unittest.TestCase):
         self.assertTrue(self.check_chain(history))
 
     def test_attempt_limit_excludes_next_nonce(self) -> None:
-        # With the Section 7 commitment, the first qualifying nonce is 130.
+        # This fixed input has its first qualifying nonce at 130.
         with self.assertRaisesRegex(RuntimeError, "130 attempts"):
             mine_block(None, ("a" * 64,), timestamp=1_700_000_000, max_attempts=130)
         block = mine_block(
@@ -182,7 +182,7 @@ class ProofOfWorkTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             mine_block(None, ("a" * 64,), timestamp=0, target=0)
 
-    def test_existing_timestamp_validation_is_retained(self) -> None:
+    def test_invalid_batch_and_timestamp_are_rejected(self) -> None:
         with self.assertRaises(ValueError):
             mine_block(None, (), timestamp=0)
         with self.assertRaises(ValueError):
@@ -198,11 +198,6 @@ class ProofOfWorkTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             replace(self.first, header={})
 
-    def test_underlying_timestamp_format_is_preserved(self) -> None:
-        plain = create_timestamp_block(
-            None, ("a" * 64,), timestamp=1_700_000_000
-        )
-        self.assertEqual(self.first.header.timestamp_header, plain.header)
 
 
 if __name__ == "__main__":

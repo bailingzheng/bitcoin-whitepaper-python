@@ -1,221 +1,246 @@
-"""Behavior of explicitly delivered transfers, forks, and peer synchronization."""
+"""Independent validation, payment dependencies, forks, and pool recovery."""
 
-import unittest
 from dataclasses import replace
+import unittest
+from typing import Any, cast
 
 from bitcoin_whitepaper.crypto import Wallet
 from bitcoin_whitepaper.network import (
-    NetworkBlock, Node, broadcast_block, broadcast_transfer,
+    NetworkBlock, Node, broadcast_block, broadcast_transaction,
 )
-from bitcoin_whitepaper.pow import DEMO_TARGET, MAX_TARGET, mine_block
-from bitcoin_whitepaper.timestamps import ZERO_HASH
-from bitcoin_whitepaper.transactions import (
-    BLOCK_SUBSIDY, Coinbase, OwnershipAnchor, Transfer, create_transfer,
-)
+from bitcoin_whitepaper.pow import DEMO_TARGET, MAX_TARGET
+from bitcoin_whitepaper.transactions import OutPoint, TransactionOutput, create_transaction
+from support import fund, make_block, make_payment, reward
 
 
 class NetworkTests(unittest.TestCase):
     def setUp(self) -> None:
         self.alice, self.bob, self.carol = Wallet(), Wallet(), Wallet()
-        self.anchor = OwnershipAnchor("coin", self.alice.public_key)
-        self.other = OwnershipAnchor("other-coin", self.alice.public_key)
-        self.anchors = (self.anchor, self.other)
-        self.a = self.node()
-        self.b = self.node()
-        self.first = create_transfer(self.anchor, self.bob.public_key, self.alice)
-        self.second = create_transfer(self.first, self.carol.public_key, self.bob)
-        self.conflict = create_transfer(self.anchor, self.carol.public_key, self.alice)
+        self.alice_key = self.alice.new_receiving_key()
+        self.bob_key = self.bob.new_receiving_key()
+        self.carol_key = self.carol.new_receiving_key()
+        self.a, self.base = fund((self.alice_key, self.alice_key))
+        self.b = Node(target=MAX_TARGET)
+        self.b.synchronize(self.a)
+        self.root = self.base[-1]
+        self.first = make_payment(self.base[0].coinbase, self.alice, self.bob_key)
+        self.second = make_payment(self.first, self.bob, self.carol_key)
+        self.conflict = make_payment(self.base[0].coinbase, self.alice, self.carol_key)
 
-    def node(self) -> Node:
-        return Node(self.anchors, target=MAX_TARGET)
-
-    def block(
-        self, transfers: tuple[Transfer, ...], previous: NetworkBlock | None = None,
-        *, timestamp: int = 0,
-    ) -> NetworkBlock:
-        coinbase = Coinbase(
-            previous.coinbase.height + 1 if previous else 1,
-            previous.block_hash if previous else ZERO_HASH,
-            self.alice.public_key, BLOCK_SUBSIDY,
-        )
-        return NetworkBlock(
-            mine_block(
-                previous.work if previous else None,
-                (coinbase.record_id,) + tuple(t.record_id for t in transfers),
-                timestamp=timestamp, target=MAX_TARGET, max_attempts=1,
-            ),
-            transfers,
-            coinbase,
-        )
+    def block(self, transactions=(), previous=None, *, timestamp=10):
+        parent = self.root if previous is None else previous
+        return make_block(reward(self.carol_key, parent), transactions, parent, timestamp=timestamp)
 
     def test_explicit_broadcast_and_confirmation(self) -> None:
-        self.assertTrue(self.a.receive_transfer(self.first))
+        self.assertTrue(self.a.receive_transaction(self.first))
         self.assertEqual(self.b.mempool, ())
-        self.assertEqual(broadcast_transfer(self.first, (self.b,)), (True,))
-        block = self.a.mine_pending(self.alice.public_key, timestamp=0, max_attempts=1)
-        self.assertEqual(self.b.chain, ())
+        self.assertEqual(broadcast_transaction(self.first, (self.b,)), (True,))
+        block = self.a.mine_pending(self.carol_key, timestamp=2)
         self.assertEqual(broadcast_block(block, (self.b,)), (True,))
-        self.assertEqual(self.a.tip, self.b.tip)
+        self.assertEqual(self.a.chain, self.b.chain)
         self.assertEqual(self.b.mempool, ())
 
     def test_pool_rejects_duplicate_and_competing_spend(self) -> None:
-        self.assertTrue(self.a.receive_transfer(self.first))
-        self.assertFalse(self.a.receive_transfer(self.first))
-        self.assertFalse(self.a.receive_transfer(self.conflict))
+        self.assertTrue(self.a.receive_transaction(self.first))
+        self.assertFalse(self.a.receive_transaction(self.first))
+        self.assertFalse(self.a.receive_transaction(self.conflict))
         self.assertEqual(self.a.mempool, (self.first,))
 
-    def test_pool_accepts_ordered_dependencies(self) -> None:
-        self.assertFalse(self.a.receive_transfer(self.second))
-        self.assertTrue(self.a.receive_transfer(self.first))
-        self.assertTrue(self.a.receive_transfer(self.second))
-        block = self.a.mine_pending(self.alice.public_key, timestamp=0, max_attempts=1)
-        self.assertEqual(block.transfers, (self.first, self.second))
+    def test_ordered_pool_dependencies_confirm_in_one_block(self) -> None:
+        self.assertFalse(self.a.receive_transaction(self.second))
+        self.assertTrue(self.a.receive_transaction(self.first))
+        self.assertTrue(self.a.receive_transaction(self.second))
+        block = self.a.mine_pending(self.carol_key, timestamp=2)
+        self.assertEqual(block.transactions, (self.first, self.second))
         self.assertTrue(self.b.receive_block(block))
 
-    def test_invalid_signature_and_unknown_reference_do_not_change_pool(self) -> None:
-        self.assertFalse(self.a.receive_transfer(replace(self.first, signature=b"bad")))
-        self.assertFalse(self.a.receive_transfer(replace(self.first, previous_id="a" * 64)))
+    def test_invalid_signatures_and_unknown_outputs_leave_pool_unchanged(self) -> None:
+        item = self.first.inputs[0]
+        for changed_input in (
+            replace(item, signature=b"bad"),
+            replace(item, previous_output=OutPoint("a" * 64)),
+            replace(item, previous_output=OutPoint(item.previous_output.record_id, 1)),
+        ):
+            changed = replace(self.first, inputs=(changed_input,))
+            self.assertFalse(self.a.receive_transaction(changed))
         self.assertEqual(self.a.mempool, ())
 
-    def test_block_validation_is_independent_of_local_pool(self) -> None:
-        self.a.receive_transfer(self.first)
-        block = self.block((self.conflict,))
-        self.assertTrue(self.a.receive_block(block))
+    def test_block_validation_is_independent_of_pool_preferences(self) -> None:
+        self.a.receive_transaction(self.first)
+        self.assertTrue(self.a.receive_block(self.block((self.conflict,))))
         self.assertEqual(self.a.mempool, ())
-        self.assertFalse(self.a.receive_transfer(self.first))
+        self.assertFalse(self.a.receive_transaction(self.first))
 
-    def test_unknown_parent_is_rejected_then_synchronization_recovers(self) -> None:
+    def test_unknown_parent_is_rejected_then_sync_recovers(self) -> None:
         first = self.block((self.first,))
         second = self.block((self.second,), first)
         self.assertTrue(self.a.receive_block(first))
         self.assertTrue(self.a.receive_block(second))
         self.assertFalse(self.b.receive_block(second))
-        self.assertEqual(self.b.chain, ())
+        self.assertEqual(self.b.chain, self.base)
         self.b.synchronize(self.a)
-        self.assertEqual(self.b.chain, (first, second))
+        self.assertEqual(self.b.chain, self.a.chain)
         self.b.synchronize(self.a)
-        self.assertEqual(self.b.chain, (first, second))
+        self.assertEqual(self.b.chain, self.a.chain)
 
-    def test_equal_forks_keep_first_tip_and_extension_converges(self) -> None:
+    def test_equal_forks_keep_first_seen_tip_until_one_extends(self) -> None:
         left = self.block((self.first,))
-        right = self.block((self.conflict,), timestamp=1)
+        right = self.block((self.conflict,), timestamp=11)
         self.a.receive_block(left)
         self.b.receive_block(right)
         self.assertTrue(self.a.receive_block(right))
         self.assertTrue(self.b.receive_block(left))
         self.assertEqual(self.a.tip, left.block_hash)
         self.assertEqual(self.b.tip, right.block_hash)
-        continuation = create_transfer(self.conflict, self.bob.public_key, self.carol)
-        extension = self.block((continuation,), right, timestamp=2)
+        following = make_payment(self.conflict, self.carol, self.bob_key)
+        extension = self.block((following,), right, timestamp=12)
         self.assertTrue(self.a.receive_block(extension))
         self.assertTrue(self.b.receive_block(extension))
         self.assertEqual(self.a.chain, self.b.chain)
-        self.assertFalse(self.a.receive_transfer(self.second))
+        self.assertFalse(self.a.receive_transaction(self.second))
 
-    def test_reorganization_restores_disconnected_transfers_and_dependencies(self) -> None:
+    def test_reorganization_restores_disconnected_transactions_and_children(self) -> None:
         old = self.block((self.first,))
         self.a.receive_block(old)
-        self.a.receive_transfer(self.second)
-        independent = create_transfer(self.other, self.bob.public_key, self.alice)
-        fork = self.block((independent,), timestamp=1)
-        following = create_transfer(independent, self.carol.public_key, self.bob)
-        extension = self.block((following,), fork, timestamp=2)
-        self.a.receive_block(fork)
+        self.a.receive_transaction(self.second)
+        independent = make_payment(self.base[1].coinbase, self.alice, self.bob_key)
+        fork = self.block((independent,), timestamp=11)
+        extension = self.block((), fork, timestamp=12)
+        self.assertTrue(self.a.receive_block(fork))
         self.assertTrue(self.a.receive_block(extension))
         self.assertEqual(self.a.mempool, (self.first, self.second))
-        recovered = self.a.mine_pending(self.alice.public_key, timestamp=3, max_attempts=1)
-        self.assertEqual(recovered.transfers, (self.first, self.second))
+        recovered = self.a.mine_pending(self.carol_key, timestamp=13)
+        self.assertEqual(recovered.transactions, (self.first, self.second))
 
-    def test_invalid_block_is_atomic_and_does_not_poison_valid_delivery(self) -> None:
-        self.a.receive_transfer(self.first)
-        valid = self.block((self.first,))
-        changed = replace(valid, transfers=(self.conflict,))
-        self.assertFalse(self.a.receive_block(changed))
-        self.assertEqual(self.a.chain, ())
-        self.assertEqual(self.a.mempool, (self.first,))
-        self.assertTrue(self.a.receive_block(valid))
-        self.assertFalse(self.a.receive_block(valid))
-
-    def test_reorganization_drops_pending_conflicts_but_keeps_unrelated_spends(self) -> None:
-        old = self.block((self.first,))
-        self.a.receive_block(old)
-        self.a.receive_transfer(self.second)
-        unrelated = create_transfer(self.other, self.bob.public_key, self.alice)
-        self.a.receive_transfer(unrelated)
-        fork = self.block((self.conflict,), timestamp=1)
-        following = create_transfer(self.conflict, self.bob.public_key, self.carol)
+    def test_reorganization_drops_conflicts_and_keeps_unrelated_pending_spends(self) -> None:
+        self.a.receive_block(self.block((self.first,)))
+        self.a.receive_transaction(self.second)
+        unrelated = make_payment(self.base[1].coinbase, self.alice, self.bob_key)
+        self.a.receive_transaction(unrelated)
+        fork = self.block((self.conflict,), timestamp=11)
         self.a.receive_block(fork)
-        self.a.receive_block(self.block((following,), fork, timestamp=2))
+        self.a.receive_block(self.block((), fork, timestamp=12))
         self.assertEqual(self.a.mempool, (unrelated,))
 
-    def test_invalid_signature_in_block_rejects_entire_batch(self) -> None:
-        bad = replace(self.second, signature=b"bad")
-        self.assertFalse(self.a.receive_block(self.block((self.first, bad))))
-        self.assertEqual(self.a.chain, ())
-        self.assertTrue(self.a.receive_transfer(self.first))
-
-    def test_double_spends_and_replays_are_rejected(self) -> None:
-        self.assertFalse(self.a.receive_block(self.block((self.first, self.conflict))))
-        self.assertFalse(self.a.receive_block(self.block((self.first, self.first))))
-        first = self.block((self.first,))
-        self.assertTrue(self.a.receive_block(first))
-        self.assertFalse(self.a.receive_block(self.block((self.first,), first)))
-        self.assertEqual(self.a.chain, (first,))
-
-    def test_child_before_parent_in_batch_is_rejected(self) -> None:
-        self.assertFalse(self.a.receive_block(self.block((self.second, self.first))))
-
-    def test_changed_content_commitment_is_rejected(self) -> None:
+    def test_invalid_blocks_are_atomic_and_do_not_poison_valid_delivery(self) -> None:
+        self.a.receive_transaction(self.first)
         valid = self.block((self.first,))
-        changed_work = replace(
-            valid.work, record_ids=(valid.coinbase.record_id, self.conflict.record_id)
-        )
-        changed = NetworkBlock(changed_work, (self.conflict,), valid.coinbase)
-        self.assertFalse(self.a.receive_block(changed))
+        bad_signature = replace(self.second, inputs=(replace(self.second.inputs[0], signature=b"bad"),))
+        for block in (
+            replace(valid, transactions=(self.conflict,)),
+            self.block((self.first, bad_signature)),
+            self.block((self.first, self.conflict)),
+            self.block((self.first, self.first)),
+            self.block((self.second, self.first)),
+        ):
+            self.assertFalse(self.a.receive_block(block))
+            self.assertEqual(self.a.chain, self.base)
+            self.assertEqual(self.a.mempool, (self.first,))
+        self.assertTrue(self.a.receive_block(valid))
+        self.assertFalse(self.a.receive_block(valid))
+        self.assertFalse(self.a.receive_block(self.block((self.first,), valid)))
 
-    def test_receiver_enforces_its_target(self) -> None:
-        strict = Node(self.anchors, target=DEMO_TARGET)
-        self.assertFalse(strict.receive_block(self.block((self.first,))))
+    def test_changed_work_body_is_rejected(self) -> None:
+        valid = self.block((self.first,))
+        changed_work = replace(valid.work, record_ids=(valid.coinbase.record_id, self.conflict.record_id))
+        self.assertFalse(self.a.receive_block(NetworkBlock(changed_work, (self.conflict,), valid.coinbase)))
 
-    def test_sync_retains_side_branches_and_checks_anchors(self) -> None:
-        left = self.block((self.first,))
-        right = self.block((self.conflict,), timestamp=1)
+    def test_target_is_enforced_during_synchronization(self) -> None:
+        strict = Node(target=DEMO_TARGET)
+        strict.synchronize(self.a)
+        self.assertEqual(strict.chain, ())
+
+    def test_sync_replays_all_valid_branches_but_does_not_copy_pool(self) -> None:
+        left, right = self.block((self.first,)), self.block((self.conflict,), timestamp=11)
         self.a.receive_block(left)
         self.a.receive_block(right)
-        self.b.synchronize(self.a)
-        following = create_transfer(self.conflict, self.bob.public_key, self.carol)
-        extension = self.block((following,), right, timestamp=2)
-        self.assertTrue(self.b.receive_block(extension))
-        outsider = Node((), target=MAX_TARGET)
-        outsider.synchronize(self.b)
-        self.assertEqual(outsider.chain, ())
+        self.a.receive_transaction(self.second)
+        outsider = Node(target=MAX_TARGET)
+        outsider.synchronize(self.a)
+        self.assertEqual(outsider.chain, self.a.chain)
+        self.assertEqual(outsider.mempool, ())
+        following = make_payment(self.conflict, self.carol, self.bob_key)
+        self.assertTrue(outsider.receive_block(self.block((following,), right, timestamp=12)))
 
-    def test_sync_does_not_copy_peer_pool(self) -> None:
-        self.a.receive_transfer(self.first)
-        self.b.synchronize(self.a)
-        self.assertEqual(self.b.mempool, ())
-
-    def test_invalid_configuration_is_rejected(self) -> None:
-        with self.assertRaises(ValueError):
-            Node((self.anchor, self.anchor))
-        with self.assertRaises(ValueError):
-            Node((replace(self.anchor, owner_key=b"bad"),))
-        for target in (0, True, MAX_TARGET + 1):
+    def test_invalid_targets_are_rejected(self) -> None:
+        for target in (0, -1, True, MAX_TARGET + 1, 1.5, "target"):
             with self.subTest(target=target), self.assertRaises(ValueError):
-                Node(self.anchors, target=target)
+                Node(target=cast(int, target))
 
     def test_empty_pool_mines_only_the_coinbase(self) -> None:
-        block = self.a.mine_pending(self.alice.public_key, timestamp=0, max_attempts=1)
-        self.assertEqual(block.transfers, ())
+        block = self.a.mine_pending(self.carol_key, timestamp=2)
+        self.assertEqual(block.transactions, ())
         self.assertEqual(block.work.record_ids, (block.coinbase.record_id,))
-        self.assertEqual(block.coinbase.amount, BLOCK_SUBSIDY)
 
     def test_mining_failure_preserves_pool_and_chain(self) -> None:
-        self.a.receive_transfer(self.first)
-        with self.assertRaises(ValueError):
-            self.a.mine_pending(self.alice.public_key, timestamp=0, max_attempts=0)
+        self.a.receive_transaction(self.first)
+        for key, attempts in ((self.carol_key, 0), (b"bad", 1)):
+            with self.assertRaises(ValueError):
+                self.a.mine_pending(key, timestamp=2, max_attempts=attempts)
         self.assertEqual(self.a.mempool, (self.first,))
-        self.assertEqual(self.a.chain, ())
+        self.assertEqual(self.a.chain, self.base)
+
+    def test_malformed_deliveries_and_mutable_block_bodies_are_rejected(self) -> None:
+        self.assertFalse(self.a.receive_transaction(cast(Any, None)))
+        self.assertFalse(self.a.receive_block(cast(Any, None)))
+        block = self.block((self.first,))
+        for changes in (
+            {"work": None}, {"transactions": [self.first]},
+            {"transactions": (None,)}, {"coinbase": None},
+        ):
+            with self.assertRaises(ValueError):
+                replace(block, **changes)
+        self.assertEqual(self.a.chain, self.base)
+        self.assertEqual(self.a.mempool, ())
+
+    def split(self):
+        references = tuple(OutPoint(block.coinbase.record_id) for block in self.base)
+        return create_transaction(
+            references,
+            (TransactionOutput(self.bob_key, 70), TransactionOutput(self.alice_key, 28)),
+            (self.alice, self.alice),
+            unspent={reference: block.coinbase for reference, block in zip(references, self.base)},
+        )
+
+    def test_split_outputs_spend_independently_and_collect_all_fees(self) -> None:
+        payment = self.split()
+        self.a.receive_transaction(payment)
+        self.assertTrue(self.b.receive_block(self.a.mine_pending(self.carol_key, timestamp=2)))
+        children = (
+            make_payment(payment, self.bob, self.carol_key, index=0, fee=1),
+            make_payment(payment, self.alice, self.carol_key, index=1, fee=1),
+        )
+        for child in children:
+            self.assertEqual(broadcast_transaction(child, (self.a, self.b)), (True, True))
+        block = self.a.mine_pending(self.carol_key, timestamp=3)
+        self.assertEqual(block.coinbase.amount, 52)
+        self.assertTrue(self.b.receive_block(block))
+
+    def test_reorganization_restores_split_and_both_children(self) -> None:
+        payment = self.split()
+        self.a.receive_block(self.block((payment,)))
+        children = (make_payment(payment, self.bob, self.carol_key),
+                    make_payment(payment, self.alice, self.carol_key, index=1))
+        for child in children:
+            self.a.receive_transaction(child)
+        fork = self.block((), timestamp=11)
+        self.a.receive_block(fork)
+        self.a.receive_block(self.block((), fork, timestamp=12))
+        self.assertEqual(self.a.mempool, (payment,) + children)
+        self.assertTrue(self.b.receive_block(fork))
+        self.b.synchronize(self.a)
+        self.assertTrue(self.b.receive_block(self.a.mine_pending(self.carol_key, timestamp=13)))
+
+    def test_reorganization_drops_partial_input_conflict_without_consuming_other_input(self) -> None:
+        payment = self.split()
+        self.a.receive_block(self.block((payment,)))
+        self.a.receive_transaction(make_payment(payment, self.bob, self.carol_key))
+        conflict = make_payment(self.base[1].coinbase, self.alice, self.carol_key)
+        fork = self.block((conflict,), timestamp=11)
+        self.a.receive_block(fork)
+        self.a.receive_block(self.block((), fork, timestamp=12))
+        self.assertEqual(self.a.mempool, ())
+        self.assertTrue(self.a.receive_transaction(self.first))
 
 
 if __name__ == "__main__":

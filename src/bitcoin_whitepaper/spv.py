@@ -1,4 +1,4 @@
-"""Section 8: payment inclusion and confirmations using retained headers."""
+"""payment inclusion and confirmations using retained headers."""
 
 from collections.abc import Iterable
 

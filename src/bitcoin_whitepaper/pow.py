@@ -1,17 +1,12 @@
-"""Section 4: ordinary bounded nonce mining and fixed-target verification."""
+"""Bounded nonce mining and fixed-target header and block verification."""
 
 import hashlib
 import json
 from collections.abc import Iterable
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 
-from .merkle import _is_hash, merkle_root
-from .timestamps import (
-    ZERO_HASH,
-    TimestampBlock,
-    TimestampHeader,
-    create_timestamp_block,
-)
+from .merkle import _is_hash, _validate_records, merkle_root
+from .timestamps import ZERO_HASH, TimestampHeader
 
 
 MAX_TARGET = (1 << 256) - 1
@@ -56,7 +51,7 @@ class WorkBlock:
     def __post_init__(self) -> None:
         if not isinstance(self.header, WorkHeader):
             raise ValueError("header must be a WorkHeader")
-        TimestampBlock(self.header.timestamp_header, self.record_ids)
+        _validate_records(self.record_ids)
 
     @property
     def block_hash(self) -> str:
@@ -84,10 +79,11 @@ def mine_block(
     _validate_target(target)
     if type(max_attempts) is not int or max_attempts <= 0:
         raise ValueError("max_attempts must be a positive integer")
-    batch = create_timestamp_block(None, record_ids, timestamp=timestamp)
-    timestamp_header = replace(
-        batch.header,
-        previous_hash=previous.block_hash if previous is not None else ZERO_HASH,
+    _validate_records(record_ids)
+    timestamp_header = TimestampHeader(
+        previous.block_hash if previous is not None else ZERO_HASH,
+        timestamp,
+        merkle_root(record_ids),
     )
     for nonce in range(max_attempts):
         header = WorkHeader(timestamp_header, nonce, target)

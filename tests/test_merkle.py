@@ -14,7 +14,7 @@ from bitcoin_whitepaper.merkle import (
 )
 from bitcoin_whitepaper.network import Node, broadcast_block
 from bitcoin_whitepaper.pow import MAX_TARGET, verify_work
-from bitcoin_whitepaper.transactions import OwnershipAnchor, create_transfer
+from support import make_payment
 
 
 class MerkleTests(unittest.TestCase):
@@ -134,20 +134,22 @@ class MerkleTests(unittest.TestCase):
 
     def test_network_header_verifies_retained_payment_without_other_bodies(self) -> None:
         alice, bob = Wallet(), Wallet()
-        anchor = OwnershipAnchor("retained-payment", alice.public_key)
-        node, peer = Node((anchor,), target=MAX_TARGET), Node((anchor,), target=MAX_TARGET)
-        payment = create_transfer(anchor, bob.public_key, alice)
-        self.assertTrue(node.receive_transfer(payment))
-        block = node.mine_pending(alice.public_key, timestamp=0)
+        alice_key, bob_key = alice.new_receiving_key(), bob.new_receiving_key()
+        node, peer = Node(target=MAX_TARGET), Node(target=MAX_TARGET)
+        funding = node.mine_pending(alice_key, timestamp=0)
+        peer.synchronize(node)
+        payment = make_payment(funding.coinbase, alice, bob_key)
+        self.assertTrue(node.receive_transaction(payment))
+        block = node.mine_pending(alice_key, timestamp=1)
         self.assertEqual(broadcast_block(block, (peer,)), (True,))
         header = block.work.header
         proof = create_merkle_proof(block.work.record_ids, 1)
         root = header.timestamp_header.content_hash
         self.assertEqual(root, merkle_root(block.work.record_ids))
-        del block, node, peer, anchor
+        del block, node, peer, funding
         self.assertTrue(verify_work(header, expected_target=MAX_TARGET))
         self.assertTrue(verify_merkle_proof(payment.record_id, proof, expected_root=root))
-        altered = replace(payment, amount=payment.amount - 1)
+        altered = replace(payment, outputs=(replace(payment.outputs[0], amount=49),))
         self.assertFalse(verify_merkle_proof(altered.record_id, proof, expected_root=root))
 
 

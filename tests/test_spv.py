@@ -19,7 +19,7 @@ from bitcoin_whitepaper.pow import (
 )
 from bitcoin_whitepaper.spv import payment_confirmations
 from bitcoin_whitepaper.timestamps import ZERO_HASH
-from bitcoin_whitepaper.transactions import create_transfer
+from support import make_payment
 
 
 class HeaderChainTests(unittest.TestCase):
@@ -138,13 +138,15 @@ class HeaderChainTests(unittest.TestCase):
 class PaymentConfirmationTests(unittest.TestCase):
     def setUp(self) -> None:
         self.alice, self.bob = Wallet(), Wallet()
-        self.node = Node((), target=MAX_TARGET)
-        reward = self.node.mine_pending(self.alice.public_key, timestamp=0)
-        self.payment = create_transfer(reward.coinbase, self.bob.public_key, self.alice, fee=2)
-        self.assertTrue(self.node.receive_transfer(self.payment))
-        self.containing = self.node.mine_pending(self.alice.public_key, timestamp=1)
+        self.alice_key = self.alice.new_receiving_key()
+        self.bob_key = self.bob.new_receiving_key()
+        self.node = Node(target=MAX_TARGET)
+        reward = self.node.mine_pending(self.alice_key, timestamp=0)
+        self.payment = make_payment(reward.coinbase, self.alice, self.bob_key, fee=2)
+        self.assertTrue(self.node.receive_transaction(self.payment))
+        self.containing = self.node.mine_pending(self.alice_key, timestamp=1)
         self.proof = create_merkle_proof(self.containing.work.record_ids, 1)
-        self.node.mine_pending(self.alice.public_key, timestamp=2)
+        self.node.mine_pending(self.alice_key, timestamp=2)
         self.headers = tuple(block.work.header for block in self.node.chain)
         self.tip = self.node.tip
 
@@ -248,9 +250,9 @@ class PaymentConfirmationTests(unittest.TestCase):
         ), 0)
 
     def test_spending_a_payment_preserves_its_historical_confirmations(self) -> None:
-        spend = create_transfer(self.payment, self.alice.public_key, self.bob)
-        self.assertTrue(self.node.receive_transfer(spend))
-        self.node.mine_pending(self.alice.public_key, timestamp=3)
+        spend = make_payment(self.payment, self.bob, self.alice_key)
+        self.assertTrue(self.node.receive_transaction(spend))
+        self.node.mine_pending(self.alice_key, timestamp=3)
         headers = tuple(block.work.header for block in self.node.chain)
         self.assertEqual(self.confirmations(headers, tip=self.node.tip), 3)
 
